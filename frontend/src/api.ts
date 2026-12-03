@@ -19,15 +19,19 @@ export type Session = {
 };
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await apiResponse<T>(path, init)).value;
+}
+
+export async function apiResponse<T>(path: string, init?: RequestInit): Promise<{value: T; headers: Headers}> {
   const response = await fetch('/api/v1' + path, {...init, credentials: 'same-origin', cache: 'no-store'});
-  if (response.status === 204) return undefined as T;
+  if (response.status === 204) return {value: undefined as T, headers: response.headers};
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const retryAfter = Number(response.headers.get('Retry-After'));
     throw new ApiError(response.status, body?.error?.code ?? 'HTTP_ERROR',
       Number.isSafeInteger(retryAfter) && retryAfter > 0 ? retryAfter : 0);
   }
-  return decodeJson(await response.text()) as T;
+  return {value: decodeJson(await response.text()) as T, headers: response.headers};
 }
 
 export function customerApi<T>(slug: string, path: string, signal: AbortSignal): Promise<T> {

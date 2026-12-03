@@ -5,22 +5,30 @@
 
 ## 1. Current Phase
 
-**Phase:** Two-sided local development MVP → CUSTOMER checkout
+**Phase:** Two-sided local development MVP → OWNER calendar
 
-**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B customer checkout is on a separate review checkpoint; it is not merged into `main`.
+**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). The Stage 30B.4C owner calendar is a separate development checkpoint.
 
 **Main regression baseline:** **653 Python tests passed** with the merged server code.
 
-**Next steps:** Review the Stage 30B.4B checkpoint before merging or starting the full OWNER calendar UI.
+**Next steps:** Independently review Stage 30B.4C against ADR-045 through ADR-049 and the product requirements. Do not merge, deploy, or start the next milestone without explicit approval.
 
-**STOP RULE:** Do not start the next milestone until the current milestone is explicitly considered complete and the user agrees to continue.
+**STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
 
-### Stage 30B.4B — first customer booking checkpoint
+### Stage 30B.4C — owner calendar and basic appointment management
+
+- Add a Hebrew RTL, responsive OWNER-only agenda with day/week views, date navigation, active-staff filtering, and server-cursor pagination. Historical appointments for inactive staff remain visible in the unfiltered calendar. Phone and notes appear only on the private appointment detail, not on the agenda.
+- Use the approved OWNER API for customer lookup, walk-in guest creation, ordered services, a staff-specific availability/price review, explicit appointment confirmation and conditional staff/date/time move. Successful moves reload the authoritative detail; stale edits require a fresh view before another attempt.
+- Session, role, tenant, booking policy, conflict handling and exact prices remain server-owned. Writes reuse the origin and session-bound CSRF checks; edits forward the observed strong ETag. No backend, schema or runtime dependencies changed.
+- If a create response is uncertain, the same session and tab prompt the owner to check the affected date in the unfiltered calendar before creating another appointment. A full reload resets this in-memory prompt; always check the calendar before retrying after a disconnect. Conditional moves refresh appointment detail if their response is uncertain.
+- Cancellation, attendance/status mutations, schedule overrides, production access, native zoom/screen-reader checks and deployment are outside this checkpoint. Revisit cancellation and attendance only after reviewing the relevant policy and obtaining approval.
+
+### Stage 30B.4B — merged customer booking checkpoint
 
 - A signed-in CUSTOMER selects ordered services, a staff member and a server-listed slot. The UI requests a fresh exact quote, displays the time, ordered items, duration and ILS amounts, and submits only after explicit confirmation. The existing server remains the authority for tenancy, quote and transaction.
 - A changed quote returns the customer to review; an unavailable slot refreshes the current day's choices. If a write response is uncertain, the UI does not offer a direct retry and links to authenticated appointment history. The recovery prompt survives same-tab browser history navigation and session revalidation. While it is active, the primary booking link opens appointment history instead of a new booking form. It clears only after the customer explicitly returns from loaded history, or after ending the authenticated session. It does not persist across a full reload. History is persisted and paginated. No payment or production sign-in is enabled.
 - Chromium verifies exact repricing with a new confirmation, persistence after reload, a late conflict with a refreshed list, and a committed booking with a dropped response followed by session revalidation and history recovery, at a 320px viewport. Existing server and session rules are unchanged.
-- Full OWNER calendar, cross-day suggested alternatives from checkout, production accessibility, and deployment remain outside this checkpoint.
+- Full OWNER calendar, cross-day suggested alternatives from checkout, production accessibility, and deployment were outside this checkpoint.
 
 ### Stage 30B.4A — merged web foundation
 

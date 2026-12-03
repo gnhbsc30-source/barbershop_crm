@@ -1,0 +1,117 @@
+import {useState} from 'react';
+import {ApiError} from './api';
+import {catalogPath, ownerRequest} from './owner-api';
+import type {Appointment, CalendarPage, Options} from './owner-api';
+import {labelDay, shiftDay, timeOf, validDay} from './owner-date';
+import {OwnerError, ownerError, statuses, useOwnerAction, useOwnerRead} from './owner-common';
+import {resourceId} from './transport';
+import type {ResourceId} from './transport';
+
+type Props = {
+  slug: string; base: string; initialDay: string; today: string; onSessionLost: () => void;
+  recoveryDay?: string; onRecoveryChecked: () => void;
+};
+
+export function OwnerCalendar({slug, base, initialDay, today, onSessionLost, recoveryDay, onRecoveryChecked}: Props) {
+  const [date, setDate] = useState(initialDay);
+  const [range, setRange] = useState(1);
+  const [staff, setStaff] = useState<ResourceId>();
+  const activeDate = recoveryDay ?? date;
+  const activeStaff = recoveryDay ? undefined : staff;
+  const activeRange = recoveryDay ? 1 : range;
+  const next = validDay(activeDate) ? shiftDay(activeDate, activeRange) : '';
+  const options = useOwnerRead<Options>(slug, catalogPath(), onSessionLost);
+  return <section className="owner-panel" aria-labelledby="owner-calendar-title">
+    <header className="owner-heading">
+      <div><h2 id="owner-calendar-title">יומן תורים</h2><p>התורים של המספרה, לפי תאריך ואיש צוות.</p></div>
+      {!recoveryDay && <a className="owner-link-button" href={base + '/owner/book?date=' + (validDay(date) ? date : initialDay)}>קביעת תור חדש</a>}
+    </header>
+    {recoveryDay ? <p role="alert">לא התקבל אישור לתור החדש. בדקו את היומן לפני שקובעים שוב, כדי לא ליצור תור כפול.</p> : <>
+      <div className="owner-controls">
+        <label>תאריך ביומן<input type="date" value={date} onChange={event => setDate(event.target.value)}/></label>
+        <label>טווח תצוגה<select value={range} onChange={event => setRange(Number(event.target.value))}><option value={1}>יום</option><option value={7}>שבעה ימים</option></select></label>
+        <label>סינון צוות<select value={staff ?? ''} onChange={event => setStaff(event.target.value ? resourceId(event.target.value) : undefined)}>
+          <option value="">כל אנשי הצוות</option>
+          {options.data?.staff.map(member => <option key={member.staff_id} value={member.staff_id}>{member.staff_name}</option>)}
+        </select></label>
+      </div>
+      <div className="owner-actions">
+        <button type="button" disabled={!validDay(date) || !validDay(shiftDay(date, -range))} onClick={() => setDate(shiftDay(date, -range))}>הקודם</button>
+        <button type="button" onClick={() => {setDate(today); setRange(1);}}>היום</button>
+        <button type="button" disabled={!validDay(next) || !validDay(shiftDay(next, range))} onClick={() => setDate(next)}>הבא</button>
+      </div>
+      {options.error !== undefined && <OwnerError message="לא ניתן לטעון את רשימת אנשי הצוות. אפשר להציג את היומן ללא סינון." retry={options.reload}/>}
+    </>}
+    {validDay(next) ?
+      <CalendarResults key={[activeDate, next, activeStaff, recoveryDay].join('|')} slug={slug} base={base} date={activeDate}
+        end={next} staff={activeStaff} onSessionLost={onSessionLost} onChecked={recoveryDay ? onRecoveryChecked : undefined}/>
+      : <p role="status">בחרו תאריך תקין להצגת התורים.</p>}
+  </section>;
+}
+
+function CalendarResults({slug, base, date, end, staff, onSessionLost, onChecked}: {
+  slug: string; base: string; date: string; end: string; staff?: ResourceId;
+  onSessionLost: () => void; onChecked?: () => void;
+}) {
+  const query = new URLSearchParams({from_date: date, to_date_exclusive: end, limit: '50'});
+  if (staff) query.set('staff_id', staff);
+  const path = '/appointments?' + query.toString();
+  const result = useOwnerRead<CalendarPage>(slug, path, onSessionLost);
+  const {act, busy} = useOwnerAction();
+  const [pages, setPages] = useState<CalendarPage[]>([]);
+  const [moreError, setMoreError] = useState('');
+  const tail = pages.at(-1) ?? result.data;
+  const entries = new Map<ResourceId, Appointment>();
+  for (const item of [...(result.data?.appointments ?? []), ...pages.flatMap(page => page.appointments)]) entries.set(item.appointment_id, item);
+  const groups = new Map<string, Appointment[]>();
+  for (const item of [...entries.values()].sort((a, b) => a.start_datetime.localeCompare(b.start_datetime))) {
+    const day = item.start_datetime.slice(0, 10);
+    groups.set(day, [...(groups.get(day) ?? []), item]);
+  }
+
+  function more() {
+    const cursor = tail?.next_cursor;
+    if (!cursor) return;
+    void act(async signal => {
+      setMoreError('');
+      try {
+        const {value} = await ownerRequest<CalendarPage>(slug, path + '&cursor=' + encodeURIComponent(cursor), signal);
+        if (!signal.aborted) setPages(previous => [...previous, value]);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) onSessionLost();
+        else setMoreError(ownerError(error, 'לא ניתן לטעון תורים נוספים.'));
+      }
+    });
+  }
+  function refresh() {
+    setPages([]);
+    setMoreError('');
+    result.reload();
+  }
+  return <>
+    <h3>{labelDay(date)}{end !== shiftDay(date, 1) && <> עד {labelDay(shiftDay(end, -1))}</>}</h3>
+    {result.error !== undefined ? <OwnerError message={ownerError(result.error, 'לא ניתן לטעון את היומן.')} retry={refresh}/>
+      : !result.data ? <p role="status">טוענים את התורים…</p> : <>
+        <p role="status">{entries.size ? `מוצגים ${entries.size} תורים.` : 'אין תורים בטווח שנבחר.'}</p>
+        {[...groups].map(([day, appointments]) => <section key={day}>
+          {groups.size > 1 && <h4>{labelDay(day)}</h4>}
+          <ul className="owner-agenda">{appointments.map(item => <li key={item.appointment_id}>
+            <bdi className="owner-time">{timeOf(item.start_datetime)}–{timeOf(item.end_datetime)}</bdi>
+            <div>{onChecked ? <strong><bdi>{item.customer_name}</bdi></strong>
+                : <a href={base + '/owner/appointments/' + item.appointment_id + '?date=' + date}><bdi>{item.customer_name}</bdi></a>}
+              <p><bdi>{item.staff_name}</bdi> · {item.items.map(service => <bdi key={service.service_id}>{service.service_name} </bdi>)}</p>
+              {groups.size === 1 && end !== shiftDay(date, 1) && <p>{labelDay(day)}</p>}
+            </div>
+            <span className="owner-state">{statuses[item.status]}</span>
+          </li>)}</ul>
+        </section>)}
+        <div className="owner-actions">
+          <button type="button" disabled={busy} onClick={refresh}>רענון יומן</button>
+          {tail?.next_cursor && <button type="button" disabled={busy} onClick={more}>טעינת תורים נוספים</button>}
+          {onChecked && !tail?.next_cursor && <button type="button" onClick={onChecked}>בדקתי את היומן</button>}
+        </div>
+        {moreError && <OwnerError message={moreError}/>}
+      </>}
+  </>;
+}
