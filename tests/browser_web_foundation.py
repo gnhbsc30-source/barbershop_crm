@@ -6,6 +6,7 @@ transport. The real launcher smoke test runs when port 8000 is available.
 """
 
 from datetime import datetime, timedelta, timezone
+from os import environ
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -37,7 +38,7 @@ def test_chromium_web_foundation(two_businesses, monkeypatch):
 
     with browser() as client, sync_playwright() as playwright:
         app.state.auth_sessions = InMemorySessionStore(lambda: auth_now[0])
-        chromium = playwright.chromium.launch()
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
         try:
             page = chromium.new_page(viewport={"width": 360, "height": 800}, timezone_id="America/New_York")
             page.clock.install(time=start)
@@ -160,7 +161,7 @@ def test_cross_tab_revalidation_and_long_branding(two_businesses):
         execute(path, """INSERT INTO services (id,business_id,name,default_duration_minutes,default_price)
                          VALUES (?,1,'Large synthetic service',30,10)""", (large_id,))
         execute(path, "INSERT INTO staff_services (business_id,staff_id,service_id) VALUES (1,1,?)", (large_id,))
-        chromium = playwright.chromium.launch()
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
         try:
             context = chromium.new_context(viewport={"width": 320, "height": 800})
             paths = []
@@ -316,7 +317,8 @@ def test_chromium_through_supported_launcher(two_businesses):
             else:
                 pytest.fail("Supported development launcher did not start")
             with sync_playwright() as playwright:
-                chromium = playwright.chromium.launch(ignore_default_args=["--disable-back-forward-cache"])
+                chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"),
+                                                          ignore_default_args=["--disable-back-forward-cache"])
                 try:
                     page = chromium.new_page()
                     page.add_init_script("""window.addEventListener('pageshow', event => {
@@ -361,7 +363,7 @@ def test_persisted_restore_during_pending_logout(two_businesses, logout_status):
 
     _, codes = two_businesses
     with browser() as client, sync_playwright() as playwright:
-        chromium = playwright.chromium.launch()
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
         try:
             page = chromium.new_page()
             held = {}
@@ -443,5 +445,117 @@ def test_persisted_restore_during_pending_logout(two_businesses, logout_status):
 
             expect(page.get_by_label("קוד גישה")).to_be_visible()
             expect(catalog).to_have_count(0)
+        finally:
+            chromium.close()
+
+
+def test_chromium_customer_checkout_requotes_and_persists(two_businesses, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+    from test_auth_api import execute
+
+    path, codes = two_businesses
+    start = datetime(2027, 1, 3, 22, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz else cls(2027, 1, 4, 0)
+
+    monkeypatch.setattr(appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(availability, "datetime", SchedulingClock)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: start)
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chromium.new_page(viewport={"width": 320, "height": 760})
+            page.clock.install(time=start)
+            mutation_statuses = []
+            drop_booking_response = False
+
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                headers = request.all_headers()
+                response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                if request.method == "POST" and url.path == "/api/v1/customer/appointments":
+                    assert headers.get("x-barbershop-slug") == "first"
+                    assert headers.get("x-csrf-token")
+                    mutation_statuses.append(response.status_code)
+                    if drop_booking_response:
+                        route.abort("failed")  # The real write committed, only the browser response was lost.
+                        return
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first/book")
+            page.get_by_label("קוד גישה").fill(codes["CUSTOMER"])
+            page.get_by_role("button", name="כניסה", exact=True).click()
+            page.get_by_role("checkbox", name="Haircut").check()
+            page.get_by_role("button", name="לבחירת צוות ויום").click()
+            page.get_by_label("איש צוות").select_option("1")
+            page.get_by_role("radio", name="09:00", exact=True).check()
+            review = page.get_by_role("button", name="לבדיקת מחיר ופרטי תור")
+            confirm = page.get_by_role("button", name="אישור וקביעת תור")
+            review.click()
+            expect(page.get_by_role("heading", name="בדיקת פרטי התור")).to_be_focused()
+            assert mutation_statuses == []
+            execute(path, "UPDATE services SET default_price = '43.10' WHERE id = 1")
+            confirm.click()
+            expect(page.get_by_role("alert")).to_contain_text("פרטי ההזמנה השתנו")
+            expect(page.get_by_role("heading", name="התור נקבע")).to_have_count(0)
+            review.click()
+            expect(page.get_by_text("43.10 ₪", exact=True).last).to_be_visible()
+            confirm.click()
+            expect(page.get_by_role("heading", name="התור נקבע")).to_be_focused()
+            assert mutation_statuses == [409, 201]
+            assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+            page.get_by_role("link", name="לכל התורים שלי").click()
+            expect(page.get_by_role("heading", name="תור: נקבע")).to_have_count(1)
+            expect(page.get_by_text("43.10 ₪", exact=True).last).to_be_visible()
+            page.reload()
+            expect(page.get_by_role("heading", name="תור: נקבע")).to_have_count(1)
+
+            page.get_by_role("link", name="קביעת תור").click()
+            page.get_by_role("checkbox", name="Haircut").check()
+            page.get_by_role("button", name="לבחירת צוות ויום").click()
+            page.get_by_label("איש צוות").select_option("1")
+            page.get_by_role("radio", name="10:00", exact=True).check()
+            review.click()
+            expect(confirm).to_be_visible()
+            execute(path, """INSERT INTO appointments
+                (business_id, customer_id, staff_id, start_datetime, end_datetime, status)
+                SELECT business_id, customer_id, staff_id, '2027-01-04T10:00:00',
+                  '2027-01-04T10:30:00', 'BOOKED' FROM appointments WHERE status = 'BOOKED' LIMIT 1""")
+            confirm.click()
+            expect(page.get_by_role("alert")).to_contain_text("אי אפשר להזמין את המועד")
+            expect(page.get_by_role("heading", name="התור נקבע")).to_have_count(0)
+            assert mutation_statuses == [409, 201, 409]
+            page.get_by_role("button", name="הצגת שעות חלופיות").click()
+            expect(page.get_by_role("radio", name="11:00", exact=True)).to_be_visible()
+            expect(page.get_by_role("radio", name="10:00", exact=True)).to_have_count(0)
+
+            page.get_by_role("radio", name="11:00", exact=True).check()
+            review.click()
+            expect(confirm).to_be_visible()
+            drop_booking_response = True
+            confirm.click()
+            expect(page.get_by_role("alert")).to_contain_text("לא התקבל אישור מהשרת")
+            assert mutation_statuses == [409, 201, 409, 201]
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            expect(page.get_by_role("heading", name="בדיקת הזמנה שנקטעה")).to_be_visible()
+            expect(confirm).to_have_count(0)
+            assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+            page.get_by_role("button", name="בדיקה בתורים שלי").click()
+            expect(page.get_by_role("heading", name="תור: נקבע")).to_have_count(3)
+            page.get_by_role("button", name="בדקתי את התורים, להזמנה חדשה").click()
+            expect(page.get_by_role("checkbox", name="Haircut")).to_be_visible()
+            assert mutation_statuses == [409, 201, 409, 201]
         finally:
             chromium.close()

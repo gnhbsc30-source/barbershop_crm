@@ -34,3 +34,11 @@ input[type=checkbox], input[type=radio] { min-block-size: auto; accent-color: va
 @media (min-width: 768px) {
   .filters { grid-template-columns: repeat(2, minmax(0, 16rem)); }
 }
+
+.booking-summary {
+  max-inline-size: 37rem; margin-block: 1rem; padding: 1rem;
+  border: 1px solid var(--leather); border-radius: .5rem; overflow-wrap: anywhere;
+}
+.booking-summary h2, .booking-summary h3 { margin-block-start: 0; }
+.booking-summary ul { padding-inline-start: 1.4rem; }
+fieldset { min-inline-size: 0; }

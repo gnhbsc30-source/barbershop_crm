@@ -4,7 +4,7 @@ import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {api, ApiError} from './api';
 import type {Session} from './api';
-import {Customer} from './customer';
+import {Customer, CustomerAppointments} from './customer';
 import {resourceId} from './transport';
 import './style.css';
 
@@ -28,6 +28,9 @@ function App() {
   const revalidationPending = useRef(false);
   const sessionChannel = useRef<BroadcastChannel | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  // Keep recovery across revalidation unmounts without persisting credentials or booking details.
+  const bookingGuard = useRef<string | null>(null);
+  const needsBookingCheck = !!session && bookingGuard.current === session.csrf_token;
   const loseSession = useCallback(() => {
     setLogoutPending(false);
     setTenant(undefined);
@@ -185,6 +188,7 @@ function App() {
 
   async function logout() {
     if (!session || actionPending.current) return;
+    bookingGuard.current = null;
     restoreRequest.current?.abort();
     actionPending.current = true;
     setBusy(true);
@@ -207,7 +211,7 @@ function App() {
   }
 
   function navigate(target: string) {
-    window.history.pushState(null, '', base + '/' + target);
+    window.history.pushState(null, '', base + (target ? '/' + target : ''));
     setPage(target);
     heading.current?.focus();
   }
@@ -250,19 +254,24 @@ function App() {
       : !validDetail ? <p role="alert">התור לא נמצא.</p>
       : <>
         <nav aria-label="ניווט ראשי">
-          <a href={base}>דף המספרה</a>
+          <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
           {session.principal.role === 'CUSTOMER' ? <>
-            <a href={base + '/book'}>קביעת תור</a>
-            <a href={base + '/appointments'}>התורים שלי</a>
+            <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('book'); } }}>קביעת תור</a>
+            <a href={base + '/appointments'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>התורים שלי</a>
           </> : <>
             <a href={base + '/owner/calendar'}>יומן</a>
             <a href={base + '/owner/book'}>תור חדש</a>
           </>}
         </nav>
         {booking ? <Customer slug={slug} availability={page === 'book/availability'} navigate={navigate}
-          onSessionLost={loseSession}/>
+          onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
+          onBookingGuard={active => { bookingGuard.current = active ? session.csrf_token : null; }}/>
+          : page === 'appointments' ? <CustomerAppointments slug={slug} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {
+            bookingGuard.current = null;
+            navigate('book');
+          } : undefined}/>
           : guarded && <section>
-            <h2>{page === 'owner/calendar' ? 'יומן תורים' : page === 'appointments' ? 'התורים שלי'
+            <h2>{page === 'owner/calendar' ? 'יומן תורים'
               : page === 'book/review' ? 'סקירת ההזמנה' : page === 'owner/book/customer' ? 'בחירת לקוח'
               : page === 'owner/book' ? 'תור חדש' : 'פרטי תור'}</h2>
             <p>המסך ייפתח לשימוש בשלב הבא של הפיתוח.</p>
