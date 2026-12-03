@@ -1,4 +1,4 @@
-import {decodeJson} from './transport';
+import {decodeJson, encodeJson} from './transport';
 import type {ResourceId} from './transport';
 
 export class ApiError extends Error {
@@ -32,4 +32,11 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function customerApi<T>(slug: string, path: string, signal: AbortSignal): Promise<T> {
   return api<T>('/customer' + path, {signal, headers: {'X-Barbershop-Slug': slug}});
+}
+
+export function customerPost<T>(slug: string, path: string, csrfToken: string, payload: unknown, signal: AbortSignal): Promise<T> {
+  return api<T>('/customer' + path, {
+    method: 'POST', signal, body: encodeJson(payload),
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'X-Barbershop-Slug': slug},
+  });
 }

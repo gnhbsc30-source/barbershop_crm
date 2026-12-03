@@ -5,24 +5,31 @@
 
 ## 1. Current Phase
 
-**Phase:** Two-sided local development MVP → Web foundation and daily availability
+**Phase:** Two-sided local development MVP → CUSTOMER checkout
 
-**Current milestone:** Stage 30B.4A checkpoints A–E are implemented on `feature/stage-30b4a-web-foundation`. The first independent review of `98f089f225c44e68c022bf9bfeaf6f12b71fb84e` requested changes. This branch includes the remediation and awaits a second independent review and merge. Stage 30B.3 remains the latest accepted milestone on `main`.
+**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B customer checkout is on a separate review checkpoint; it is not merged into `main`.
 
-**Main regression baseline:** **632 passed, 0 failed** after Stage 30B.3 and the skills infrastructure.
+**Main regression baseline:** **653 Python tests passed** with the merged server code.
 
-**Next steps:** Obtain independent acceptance of Stage 30B.4A before merge or work on 30B.4B.
+**Next steps:** Review the Stage 30B.4B checkpoint before merging or starting the full OWNER calendar UI.
 
 **STOP RULE:** Do not start the next milestone until the current milestone is explicitly considered complete and the user agrees to continue.
 
-### Stage 30B.4A feature branch
+### Stage 30B.4B — first customer booking checkpoint
+
+- A signed-in CUSTOMER selects ordered services, a staff member and a server-listed slot. The UI requests a fresh exact quote, displays the time, ordered items, duration and ILS amounts, and submits only after explicit confirmation. The existing server remains the authority for tenancy, quote and transaction.
+- A changed quote returns the customer to review; an unavailable slot refreshes the current day's choices. If a write response is uncertain, the UI does not offer a direct retry and links to authenticated appointment history. The recovery prompt survives same-tab browser history navigation and session revalidation. While it is active, the primary booking link opens appointment history instead of a new booking form. It clears only after the customer explicitly returns from loaded history, or after ending the authenticated session. It does not persist across a full reload. History is persisted and paginated. No payment or production sign-in is enabled.
+- Chromium verifies exact repricing with a new confirmation, persistence after reload, a late conflict with a refreshed list, and a committed booking with a dropped response followed by session revalidation and history recovery, at a 320px viewport. Existing server and session rules are unchanged.
+- Full OWNER calendar, cross-day suggested alternatives from checkout, production accessibility, and deployment remain outside this checkpoint.
+
+### Stage 30B.4A — merged web foundation
 
 - A–E delivered the same-origin React/TypeScript/Vite build, public identity and tenant matching, CUSTOMER daily slots, role-aware Hebrew RTL skeletons, lossless SQLite identifiers and browser verification.
 - The public route uses a server-side development slug mapping and exposes only public identity. Access-code login remains development-only. See ADR-048 for the discovery, tenant-context and daily-slot API contracts, and ADR-049 for the display policy and workload limits.
 - Remediation adds focus and cross-tab session revalidation, tests for two occupied computations and a third HTTP session, and Hebrew and mixed-direction heading reflow at 320px and 200% CSS zoom. Chromium coverage also includes a smoke test through the supported loopback launcher. Native browser zoom, a screen-reader session, production deployment and DST fold/gap support remain unverified.
 - Remediation verification: 653 Python regression tests passed, including 91 focused cases in the availability, tenant and OWNER API suites. Five Chromium checks, five frontend transport tests, TypeScript checking and the Vite build passed.
 - BFCache recovery defers session and tenant revalidation until a pending authentication action settles. Chromium tests simulate persisted events during successful and failed logout. Back/Forward through the supported launcher passed with `pageshow.persisted=false` in both directions.
-- Full CUSTOMER checkout and OWNER management UI remain future milestones.
+- Full CUSTOMER checkout and OWNER management UI were outside the 30B.4A merge scope.
 
 ## 2. Current Verified State
 
@@ -468,4 +475,4 @@ Still unresolved unless explicitly changed later:
 
 ## 10. Checkpoint and Next Milestone
 
-Stage 30B.3 post-merge verification is complete. ADR-045 through ADR-047 record the approved OWNER authorization, guest booking and conditional-edit contracts. Stage 30B.4A is on its feature branch and awaits independent acceptance. See ADR-048 and ADR-049.
+Stage 30B.3 post-merge verification is complete. ADR-045 through ADR-047 record the approved OWNER authorization, guest booking and conditional-edit contracts. Stage 30B.4A was accepted and merged via PR #7. See ADR-048 and ADR-049.
