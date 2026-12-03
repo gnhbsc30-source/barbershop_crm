@@ -28,7 +28,20 @@ export function startAt(day: string, time: string): string {
   return day + 'T' + time + ':00';
 }
 
-export const timeOf = (value: string) => value.slice(11, 16);
+export const minuteOf = (value: string) => value.slice(11, 16);
+
+export function timeOf(value: string): string {
+  const clock = value.slice(11).replace(/\.(\d*?[1-9])?0+$/, (_, fraction) => fraction ? '.' + fraction : '');
+  return clock.length === 8 && clock.endsWith(':00') ? clock.slice(0, 5) : clock;
+}
+
+// The time input edits whole minutes. A date-only move must carry the
+// original server clock, not round it through the input or a Date object.
+export function movedStartAt(original: string, day: string, minute: string): string | undefined {
+  if (minute !== minuteOf(original)) return startAt(day, minute);
+  if (day !== original.slice(0, 10)) return day + 'T' + original.slice(11);
+  return undefined;
+}
 
 export function labelDay(day: string): string {
   return new Intl.DateTimeFormat('he-IL', {timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'})

@@ -53,7 +53,7 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
                         assert headers["x-csrf-token"]
                 if stale_next[0] and request.method == "PATCH" and url.path.startswith(owner_path + "/"):
                     # Simulate a concurrent successful edit before the browser's conditional edit.
-                    update = client.patch(path, headers=headers, json={"start_datetime": "2027-01-04T10:30:00"})
+                    update = client.patch(path, headers=headers, json={"start_datetime": "2027-01-04T10:30:30.123456"})
                     assert update.status_code == 200
                     stale_next[0] = False
                 response = client.request(request.method, path, headers=headers, content=request.post_data_buffer,
@@ -78,9 +78,10 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
                 page.get_by_label("איש צוות לתור").select_option("1")
                 page.get_by_label("שעת התור").fill(time)
 
-            page.goto(DEVELOPMENT_ORIGIN + "/b/first/owner/calendar")
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first")
             page.get_by_label("קוד גישה").fill(codes["OWNER"])
             click("כניסה")
+            page.get_by_role("link", name="יומן", exact=True).click()
             expect(page.get_by_label("תאריך ביומן")).to_have_value("2027-01-04")
             expect(page.get_by_role("status").filter(has_text="אין תורים בטווח שנבחר.")).to_be_visible()
             next_day = page.get_by_role("button", name="הבא", exact=True)
@@ -96,6 +97,7 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
             page.get_by_role("radio", name="Synthetic Customer", exact=False).check()
             click("בדיקת זמינות ומחיר")
             expect(page.get_by_role("heading", name="בדיקת פרטים ואישור")).to_be_visible()
+            expect(page.get_by_role("heading", name="בדיקת פרטים ואישור")).to_be_focused()
             assert not any(method == "POST" and path == owner_path for method, path, _ in requests)
             click("אישור ושמירת תור")
             expect(page.get_by_text("התור נשמר.", exact=True)).to_be_visible()
@@ -106,8 +108,16 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
             stale_next[0] = True
             click("שמירת מועד חדש")
             expect(page.get_by_role("alert").filter(has_text="התור עודכן במקום אחר")).to_be_visible()
-            expect(page.get_by_text("10:30–11:15", exact=True)).to_be_visible()
+            expect(page.get_by_text("10:30:30.123456–11:15:30.123456", exact=True)).to_be_visible()
             click("הזזת תור")
+            page.get_by_label("תאריך חדש").fill("2027-01-05")
+            with page.expect_request(lambda request: request.method == "PATCH") as dated_move:
+                click("שמירת מועד חדש")
+            assert dated_move.value.post_data_json == {"start_datetime": "2027-01-05T10:30:30.123456"}
+            expect(page.get_by_text("התור הוזז.", exact=True)).to_be_visible()
+            expect(page.get_by_text("10:30:30.123456–11:15:30.123456", exact=True)).to_be_visible()
+            click("הזזת תור")
+            page.get_by_label("תאריך חדש").fill("2027-01-04")
             page.get_by_label("שעה חדשה").fill("10:00")
             click("שמירת מועד חדש")
             expect(page.get_by_text("התור הוזז.", exact=True)).to_be_visible()
@@ -127,7 +137,10 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
             page.set_viewport_size({"width": 1280, "height": 900})
             expect(page.get_by_role("link", name="Synthetic Customer")).to_be_visible()
 
-            new_booking("11:30")
+            page.get_by_role("link", name="קביעת תור חדש").click()
+            page.get_by_role("checkbox", name="Haircut").check()
+            page.get_by_label("איש צוות לתור").select_option("1")
+            page.get_by_label("שעת התור").fill("11:30")
             page.get_by_label("סוג לקוח").select_option("NEW")
             page.get_by_label("שם האורח").fill("אורח בדיקה")
             click("בדיקת זמינות ומחיר")
@@ -136,6 +149,12 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
             click("אישור ושמירת תור")
             expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_be_visible()
             expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
+            # Back through the booking entry to the earlier calendar, then open booking again.
+            # Ordinary internal links must keep the same document and its recovery guard.
+            page.go_back()
+            page.go_back()
+            expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_be_visible()
+            expect(page.get_by_role("link", name="קביעת תור חדש")).to_have_count(0)
             page.get_by_role("link", name="תור חדש", exact=True).click()
             expect(page.get_by_role("heading", name="יומן תורים")).to_be_visible()
             expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()

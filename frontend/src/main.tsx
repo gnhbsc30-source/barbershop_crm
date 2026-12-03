@@ -9,6 +9,7 @@ import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
 import {OwnerBooking} from './owner-booking';
 import {OwnerDetail} from './owner-detail';
+import {OwnerLink} from './owner-navigation';
 import {businessDay, validDay} from './owner-date';
 import './style.css';
 
@@ -234,15 +235,14 @@ function App() {
   const ownerToday = businessDay(new Date());
   const ownerRequestedDay = new URLSearchParams(window.location.search).get('date') ?? '';
   const ownerDay = validDay(ownerRequestedDay) ? ownerRequestedDay : ownerToday;
-  const ownerRecoveryDay = session && ownerBookingGuard.current?.token === session.csrf_token
+  const ownerRecoveryDay = session?.principal.role === 'OWNER' && ownerBookingGuard.current?.token === session.csrf_token
     ? ownerBookingGuard.current.date : undefined;
 
-  function ownerNavigation(event: React.MouseEvent<HTMLAnchorElement>) {
+  // Keep the owner's application routes in the same document. A reload loses the
+  // in-memory recovery check, but ordinary links and browser Back/Forward do not.
+  function navigateOwner(target: string) {
     const guard = ownerBookingGuard.current;
-    if (guard && guard.token === session?.csrf_token) {
-      event.preventDefault();
-      navigate('owner/calendar?date=' + guard.date);
-    }
+    navigate(guard && guard.token === session?.csrf_token ? 'owner/calendar?date=' + guard.date : target);
   }
   const guarded = page !== '' && page !== 'login';
   const matched = session && tenant?.session === session ? tenant.status : undefined;
@@ -281,13 +281,14 @@ function App() {
       : !validDetail ? <p role="alert">התור לא נמצא.</p>
       : <>
         <nav aria-label="ניווט ראשי">
-          <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } else ownerNavigation(event); }}>דף המספרה</a>
           {session.principal.role === 'CUSTOMER' ? <>
+            <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
             <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>
             <a href={base + '/appointments'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>התורים שלי</a>
           </> : <>
-            <a href={base + '/owner/calendar'} onClick={ownerNavigation}>יומן</a>
-            <a href={base + '/owner/book'} onClick={ownerNavigation}>תור חדש</a>
+            <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
+            <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
+            <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
           </>}
         </nav>
         {booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
@@ -297,8 +298,8 @@ function App() {
             bookingGuard.current = null;
             navigate('book');
           } : undefined}/>
-          : owner && (page === 'owner/calendar' || !!ownerRecoveryDay) ?
-            <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} initialDay={ownerDay} today={ownerToday}
+          : (ownerRecoveryDay || page === 'owner/calendar') ?
+            <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
               onSessionLost={loseSession} recoveryDay={ownerRecoveryDay} onRecoveryChecked={() => {
                 ownerBookingGuard.current = null;
                 navigate('owner/calendar?date=' + (ownerRecoveryDay ?? ownerDay));
@@ -313,7 +314,7 @@ function App() {
                 navigate('owner/appointments/' + appointment.appointment_id + '?date=' + appointment.start_datetime.slice(0, 10));
               }}/>
           : owner && detailId ?
-            <OwnerDetail key={ownerRouteRevision} slug={slug} base={base} id={resourceId(detailId)} day={ownerDay}
+            <OwnerDetail key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} id={resourceId(detailId)} day={ownerDay}
               newlySaved={ownerSaved?.id === detailId && ownerSaved?.token === session.csrf_token}
               csrf={session.csrf_token} onSessionLost={loseSession}/>
           : guarded && <section>

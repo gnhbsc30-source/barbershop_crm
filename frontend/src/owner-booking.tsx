@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {ApiError} from './api';
 import {catalogPath, ownerRequest} from './owner-api';
@@ -29,6 +29,10 @@ export function OwnerBooking({slug, initialDay, csrf, onSessionLost, onGuard, on
   const [time, setTime] = useState('');
   const [error, setError] = useState('');
   const [review, setReview] = useState<{draft: Draft; quote: Quote}>();
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (review) reviewHeading.current?.focus();
+  }, [review]);
   const catalog = useOwnerRead<Options>(slug, catalogPath(), onSessionLost);
   const eligible = useOwnerRead<Options>(slug, services.length ? catalogPath(services) : null, onSessionLost);
   const provider = eligible.data?.staff.find(member => member.staff_id === staff);
@@ -93,7 +97,7 @@ export function OwnerBooking({slug, initialDay, csrf, onSessionLost, onGuard, on
     <h2>תור חדש</h2>
     {error && <OwnerError message={error}/>}
     {review ? <section className="booking-summary" aria-labelledby="owner-review-title">
-      <h3 id="owner-review-title">בדיקת פרטים ואישור</h3>
+      <h3 id="owner-review-title" ref={reviewHeading} tabIndex={-1}>בדיקת פרטים ואישור</h3>
       <p><bdi>{review.draft.customerName}</bdi> · <bdi>{review.draft.staffName}</bdi></p>
       <p>{labelDay(review.quote.start_datetime.slice(0, 10))} · <bdi>{timeOf(review.quote.start_datetime)}–{timeOf(review.quote.end_datetime)}</bdi></p>
       <ol>{review.quote.confirmation.items.map(item => <li key={item.service_id}>

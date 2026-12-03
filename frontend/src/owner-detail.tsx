@@ -4,12 +4,13 @@ import {ApiError} from './api';
 import {catalogPath, ownerRequest} from './owner-api';
 import type {Detail, Options} from './owner-api';
 import {AppointmentWhen, OwnerError, ownerError, statuses, useOwnerAction, useOwnerRead} from './owner-common';
-import {businessNow, startAt, timeOf, validDay} from './owner-date';
+import {businessNow, minuteOf, movedStartAt, timeOf, validDay} from './owner-date';
 import {resourceId} from './transport';
 import type {ResourceId} from './transport';
+import {OwnerLink} from './owner-navigation';
 
-export function OwnerDetail({slug, base, id, day, csrf, newlySaved, onSessionLost}: {
-  slug: string; base: string; id: ResourceId; day: string; csrf: string; newlySaved: boolean; onSessionLost: () => void;
+export function OwnerDetail({slug, base, navigate, id, day, csrf, newlySaved, onSessionLost}: {
+  slug: string; base: string; navigate: (target: string) => void; id: ResourceId; day: string; csrf: string; newlySaved: boolean; onSessionLost: () => void;
 }) {
   const path = '/appointments/' + id;
   const result = useOwnerRead<Detail>(slug, path, onSessionLost);
@@ -18,7 +19,7 @@ export function OwnerDetail({slug, base, id, day, csrf, newlySaved, onSessionLos
   const etag = result.headers?.get('ETag');
   const editable = appointment?.status === 'BOOKED' && appointment.start_datetime > businessNow(new Date());
   return <section className="owner-panel">
-    <p><a href={base + '/owner/calendar?date=' + day}>חזרה ליומן</a></p>
+    <p><OwnerLink base={base} target={'owner/calendar?date=' + day} navigate={navigate}>חזרה ליומן</OwnerLink></p>
     <h2>פרטי תור</h2>
     {newlySaved && !feedback && appointment && <p role="status">התור נשמר.</p>}
     {feedback && <p role={feedback.kind}>{feedback.message}</p>}
@@ -49,21 +50,21 @@ function Move({slug, path, csrf, etag, appointment, onSessionLost, reload, feedb
 }) {
   const [editing, setEditing] = useState(false);
   const [date, setDate] = useState(appointment.start_datetime.slice(0, 10));
-  const [time, setTime] = useState(timeOf(appointment.start_datetime));
+  const [time, setTime] = useState(minuteOf(appointment.start_datetime));
   const [staff, setStaff] = useState(appointment.staff_id);
   const options = useOwnerRead<Options>(slug, editing ? catalogPath(appointment.items.map(item => item.service_id)) : null, onSessionLost);
   const {act, busy} = useOwnerAction();
-  const changedTime = date !== appointment.start_datetime.slice(0, 10) || time !== timeOf(appointment.start_datetime);
+  const nextStart = movedStartAt(appointment.start_datetime, date, time);
   const changedStaff = staff !== appointment.staff_id;
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!options.data || !validDay(date) || !/^\d\d:\d\d$/.test(time) || (!changedTime && !changedStaff)) return;
+    if (!options.data || !validDay(date) || !/^\d\d:\d\d$/.test(time) || (!nextStart && !changedStaff)) return;
     void act(async signal => {
       feedback(undefined);
       try {
         await ownerRequest<Detail>(slug, path, signal, {method: 'PATCH', csrf, etag, payload: {
-          ...(changedStaff ? {staff_id: staff} : {}), ...(changedTime ? {start_datetime: startAt(date, time)} : {}),
+          ...(changedStaff ? {staff_id: staff} : {}), ...(nextStart ? {start_datetime: nextStart} : {}),
         }});
         if (!signal.aborted) {
           feedback({kind: 'status', message: 'התור הוזז.'});
@@ -93,8 +94,10 @@ function Move({slug, path, csrf, etag, appointment, onSessionLost, reload, feedb
     </select></label>
     <label className="owner-stack-label">תאריך חדש<input type="date" required value={date} disabled={busy} onChange={event => setDate(event.target.value)}/></label>
     <label className="owner-stack-label">שעה חדשה<input type="time" required value={time} disabled={busy} onChange={event => setTime(event.target.value)}/></label>
+    {timeOf(appointment.start_datetime) !== minuteOf(appointment.start_datetime) &&
+      <p>שעת התור המדויקת: <bdi>{timeOf(appointment.start_datetime)}</bdi>. שינוי תאריך בלבד ישמור על השעה הזו.</p>}
     <div className="owner-actions">
-      <button disabled={busy || !options.data?.staff.some(member => member.staff_id === staff) || (!changedTime && !changedStaff)}>שמירת מועד חדש</button>
+      <button disabled={busy || !options.data?.staff.some(member => member.staff_id === staff) || (!nextStart && !changedStaff)}>שמירת מועד חדש</button>
       <button type="button" disabled={busy} onClick={() => setEditing(false)}>ביטול עריכה</button>
     </div>
   </form>;
