@@ -21,6 +21,7 @@ function App() {
   const [retryDelay, setRetryDelay] = useState(0);
   const [logoutPending, setLogoutPending] = useState(false);
   const [page, setPage] = useState(() => window.location.pathname.split('/').slice(3).join('/'));
+  const [bookingHistoryRevision, setBookingHistoryRevision] = useState(0);
   const slug = decodeURIComponent(window.location.pathname.split('/')[2]);
   const base = '/b/' + encodeURIComponent(slug);
   const restoreRequest = useRef<AbortController | null>(null);
@@ -110,6 +111,8 @@ function App() {
       }
     };
     const onPopState = () => {
+      // A same-document history move between booking routes must enter recovery afresh.
+      if (bookingGuard.current !== null) setBookingHistoryRevision(revision => revision + 1);
       setPage(window.location.pathname.split('/').slice(3).join('/'));
       heading.current?.focus();
     };
@@ -256,14 +259,14 @@ function App() {
         <nav aria-label="ניווט ראשי">
           <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
           {session.principal.role === 'CUSTOMER' ? <>
-            <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('book'); } }}>קביעת תור</a>
+            <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>
             <a href={base + '/appointments'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>התורים שלי</a>
           </> : <>
             <a href={base + '/owner/calendar'}>יומן</a>
             <a href={base + '/owner/book'}>תור חדש</a>
           </>}
         </nav>
-        {booking ? <Customer slug={slug} availability={page === 'book/availability'} navigate={navigate}
+        {booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
           onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
           onBookingGuard={active => { bookingGuard.current = active ? session.csrf_token : null; }}/>
           : page === 'appointments' ? <CustomerAppointments slug={slug} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {

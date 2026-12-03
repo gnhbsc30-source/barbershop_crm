@@ -548,6 +548,23 @@ def test_chromium_customer_checkout_requotes_and_persists(two_businesses, monkey
             confirm.click()
             expect(page.get_by_role("alert")).to_contain_text("לא התקבל אישור מהשרת")
             assert mutation_statuses == [409, 201, 409, 201]
+
+            # The primary booking link must lead to history while recovery is pending.
+            page.get_by_role("link", name="קביעת תור").click()
+            expect(page).to_have_url(DEVELOPMENT_ORIGIN + "/b/first/appointments")
+            expect(page.get_by_role("heading", name="תור: נקבע")).to_have_count(3)
+
+            # Traversing both booking routes in the same document must not restore the form.
+            recovery = page.get_by_role("heading", name="בדיקת הזמנה שנקטעה")
+            for endpoint, back in [("book/availability", True), ("book", True), ("book/availability", False)]:
+                if back:
+                    page.go_back()
+                else:
+                    page.go_forward()
+                expect(page).to_have_url(DEVELOPMENT_ORIGIN + "/b/first/" + endpoint)
+                expect(recovery).to_be_visible()
+                expect(page.get_by_role("button", name="לבחירת צוות ויום")).to_have_count(0)
+
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             expect(page.get_by_role("heading", name="בדיקת הזמנה שנקטעה")).to_be_visible()
             expect(confirm).to_have_count(0)
