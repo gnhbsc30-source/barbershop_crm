@@ -6,7 +6,7 @@ import json
 import re
 
 from app.db import repositories
-from app.db.database import read_snapshot, transaction
+from app.db.database import ensure_owner_booking_attempts, read_snapshot, transaction
 from app.exceptions.customer import CustomerAlreadyExistsError
 from app.services.appointments import AppointmentBookingError, AppointmentService, ResolvedAppointmentItem
 from app.services.availability import AvailabilityEngine
@@ -29,6 +29,7 @@ class OwnerAppointments:
     def __init__(self, connection, principal):
         self.connection = connection
         self.business_id = principal.business_id
+        self.owner_user_id = principal.owner_user_id
 
     def calendar(self, *, start, end, staff_id, limit, after):
         with read_snapshot(self.connection):
@@ -103,7 +104,7 @@ class OwnerAppointments:
                 "staff_id": data.staff_id, "start_datetime": availability.start_datetime,
                 "end_datetime": availability.end_datetime, "confirmation": terms}}
 
-    def book(self, data, prepare_response):
+    def book(self, data, prepare_response, *, attempt_key=None):
         response = None
 
         def before_commit(result):
@@ -116,18 +117,59 @@ class OwnerAppointments:
             "service_ids": data.service_ids, "confirmation": data.confirmation.domain(),
             "notes": data.notes, "before_commit": before_commit, "require_active_customer": True,
         }
-        if data.customer.type == "EXISTING":
+        # Preserve the preexisting unkeyed API path for existing consumers.
+        if attempt_key is None and data.customer.type == "EXISTING":
             service.book(customer_id=data.customer.customer_id,
                          staff_selection={"type": "SPECIFIC", "staff_id": data.staff_id}, **arguments)
-        else:
-            with transaction(self.connection):
-                try:
-                    customer_id = create_customer(
-                        self.connection, self.business_id, name=data.customer.name, phone=data.customer.phone)
-                except CustomerAlreadyExistsError:
-                    raise OwnerAppointmentError("CUSTOMER_PHONE_ALREADY_EXISTS") from None
-                service._book_in_transaction(customer_id=customer_id, staff_id=data.staff_id, **arguments)
+            return response
+
+        with transaction(self.connection):
+            if attempt_key is not None:
+                ensure_owner_booking_attempts(self.connection)
+                payload = data.model_dump(mode="json")
+                # Compare the validated business-local time without losing microseconds.
+                # ISO serialization removes representational differences, not precision.
+                payload["start_datetime"] = datetime.fromisoformat(data.start_datetime).isoformat()
+                encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+                digest = hashlib.sha256(encoded.encode()).hexdigest()
+                previous = self._booking_attempt(attempt_key)
+                if previous is not None:
+                    if previous["appointment_id"] is None:
+                        raise OwnerAppointmentError("BOOKING_ATTEMPT_CLOSED")
+                    if previous["request_digest"] != digest:
+                        raise OwnerAppointmentError("BOOKING_ATTEMPT_MISMATCH")
+                    return prepare_response(*self._detail(previous["appointment_id"]))
+
+            customer_id = self._booking_customer(data.customer)
+            result = service._book_in_transaction(customer_id=customer_id, staff_id=data.staff_id, **arguments)
+            if attempt_key is not None:
+                repositories.create_owner_booking_attempt(
+                    self.connection, self.business_id, self.owner_user_id, attempt_key, digest, result.appointment_id)
         return response
+
+    def _booking_customer(self, customer):
+        if customer.type == "EXISTING":
+            return customer.customer_id
+        try:
+            return create_customer(self.connection, self.business_id, name=customer.name, phone=customer.phone)
+        except CustomerAlreadyExistsError:
+            raise OwnerAppointmentError("CUSTOMER_PHONE_ALREADY_EXISTS") from None
+
+    def _booking_attempt(self, attempt_key):
+        return repositories.get_owner_booking_attempt(self.connection, self.business_id, self.owner_user_id, attempt_key)
+
+    def resolve_booking_attempt(self, attempt_key):
+        # Serialize with both creation and replay. Closing an absent attempt
+        # prevents a delayed original request from creating an appointment later.
+        with transaction(self.connection):
+            ensure_owner_booking_attempts(self.connection)
+            previous = self._booking_attempt(attempt_key)
+            if previous is None:
+                repositories.create_owner_booking_attempt(self.connection, self.business_id, self.owner_user_id, attempt_key)
+            elif previous["appointment_id"] is not None:
+                detail, _ = self._detail(previous["appointment_id"])
+                return {"saved": True, "appointment_id": detail["appointment_id"], "start_datetime": detail["start_datetime"]}
+            return {"saved": False, "appointment_id": None, "start_datetime": None}
 
     def edit(self, appointment_id, data, expected_etag, prepare_response):
         with transaction(self.connection):

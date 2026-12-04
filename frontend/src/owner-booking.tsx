@@ -12,11 +12,11 @@ import type {ResourceId} from './transport';
 type Draft = {slot: Slot; choice: Customer; customerName: string; staffName: string; notes: string};
 type Props = {
   slug: string; initialDay: string; csrf: string; onSessionLost: () => void;
-  onGuard: (date?: string) => void; onUncertain: (date: string) => void;
+  onBegin: () => string; onSettled: (key: string) => void; onUncertain: () => void;
   onSaved: (appointment: Detail) => void; onBack: () => void;
 };
 
-export function OwnerBooking({slug, initialDay, csrf, onSessionLost, onGuard, onUncertain, onSaved, onBack}: Props) {
+export function OwnerBooking({slug, initialDay, csrf, onSessionLost, onBegin, onSettled, onUncertain, onSaved, onBack}: Props) {
   const {act, busy} = useOwnerAction();
   const [selected, setSelected] = useState<CustomerChoice | null>(null);
   const [type, setType] = useState<Customer['type']>('EXISTING');
@@ -68,26 +68,31 @@ export function OwnerBooking({slug, initialDay, csrf, onSessionLost, onGuard, on
   function confirm() {
     if (!review) return;
     const {draft, quote} = review;
-    const recoveryDay = quote.start_datetime.slice(0, 10);
     void act(async signal => {
       setError('');
-      onGuard(recoveryDay);
+      let attempt: string;
       try {
-        const {value} = await ownerRequest<Detail>(slug, '/appointments', signal, {method: 'POST', csrf, payload: {
+        attempt = onBegin();
+      } catch {
+        setError('לא ניתן לשמור מזהה להזמנה בלשונית הזו. לא נשלחה בקשה לקביעת תור.');
+        return;
+      }
+      try {
+        const {value} = await ownerRequest<Detail>(slug, '/appointments', signal, {method: 'POST', csrf, attempt, payload: {
           ...draft.slot, staff_id: quote.staff_id, start_datetime: quote.start_datetime,
           customer: draft.choice, notes: draft.notes || null, confirmation: quote.confirmation,
         }});
         if (signal.aborted) return;
-        onGuard();
+        onSettled(attempt);
         onSaved(value);
       } catch (failure) {
         if (signal.aborted) return;
-        if (failure instanceof ApiError && failure.status < 500) {
-          onGuard();
+        if (failure instanceof ApiError && failure.status < 500 && failure.message !== 'BOOKING_ATTEMPT_MISMATCH') {
+          onSettled(attempt);
           if (failure.status === 401) {onSessionLost(); return;}
           setReview(undefined);
           setError(ownerError(failure, 'התור לא נשמר. בדקו את הפרטים לפני ניסיון נוסף.'));
-        } else onUncertain(recoveryDay);
+        } else onUncertain();
       }
     });
   }

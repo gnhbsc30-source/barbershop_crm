@@ -26,17 +26,18 @@ export type CustomerPage = {customers: CustomerChoice[]; next_after_id: Resource
 export type Slot = {staff_id: ResourceId; service_ids: ResourceId[]; start_datetime: string};
 export type Quote = {staff_id: ResourceId; start_datetime: string; end_datetime: string; confirmation: Terms};
 export type Customer = {type: 'EXISTING'; customer_id: ResourceId} | {type: 'NEW'; name: string; phone?: string};
-type Write = {method: 'POST' | 'PATCH'; csrf: string; payload: unknown; etag?: string};
+type Write = {method: 'POST' | 'PATCH'; csrf: string; payload?: unknown; etag?: string; attempt?: string};
 
 export function ownerRequest<T>(slug: string, path: string, signal: AbortSignal, write?: Write) {
   const headers = new Headers({'X-Barbershop-Slug': slug});
   if (write) {
-    headers.set('Content-Type', 'application/json');
+    if (write.payload !== undefined) headers.set('Content-Type', 'application/json');
     headers.set('X-CSRF-Token', write.csrf);
     if (write.etag) headers.set('If-Match', write.etag);
+    if (write.attempt) headers.set('Idempotency-Key', write.attempt);
   }
   return apiResponse<T>('/owner' + path, {signal, headers, method: write?.method,
-    body: write ? encodeJson(write.payload) : undefined});
+    body: write?.payload !== undefined ? encodeJson(write.payload) : undefined});
 }
 
 export function catalogPath(ids: ResourceId[] = []) {
