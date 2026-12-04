@@ -797,3 +797,25 @@ def test_receipt_is_scoped_to_the_owner_even_within_same_business(client, owner,
     original = login(client, http_data[2]["OWNER"])
     recovered = client.post(RESOLVE_ATTEMPT, headers={**headers, "X-CSRF-Token": original.json()["csrf_token"]})
     assert recovered.json()["appointment_id"] == booked.json()["appointment_id"]
+
+
+@pytest.mark.parametrize(("start", "same", "different"), [
+    ("10:00:00", "10:00:00.000000", "10:00:00.000001"),
+    ("10:00:00.010000", "10:00:00.01", "10:00:00.010001"),
+])
+def test_keyed_owner_retry_uses_exact_normalized_wall_time(client, owner, schedule_clock, http_data,
+                                                           start, same, different):
+    slot = {**SLOT, "start_datetime": f"2027-01-04T{start}"}
+    body = booking_body(client, owner, slot=slot)
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    first = client.post(ROOT + "/appointments", headers=headers, json=body)
+    assert first.status_code == 201, first.text
+    replay = client.post(ROOT + "/appointments", headers=headers,
+                         json={**body, "start_datetime": f"2027-01-04T{same}"})
+    assert replay.status_code == 201, replay.text
+    assert replay.json() == first.json()
+    assert replay.headers["location"] == first.headers["location"]
+    changed = client.post(ROOT + "/appointments", headers=headers,
+                          json={**body, "start_datetime": f"2027-01-04T{different}"})
+    assert changed.status_code == 409 and changed.json()["error"]["code"] == "BOOKING_ATTEMPT_MISMATCH"
+    assert counts(http_data[0]) == (1, 1, 1, 1)

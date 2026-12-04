@@ -126,7 +126,11 @@ class OwnerAppointments:
         with transaction(self.connection):
             if attempt_key is not None:
                 ensure_owner_booking_attempts(self.connection)
-                encoded = json.dumps(data.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+                payload = data.model_dump(mode="json")
+                # Compare the validated business-local time without losing microseconds.
+                # ISO serialization removes representational differences, not precision.
+                payload["start_datetime"] = datetime.fromisoformat(data.start_datetime).isoformat()
+                encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
                 digest = hashlib.sha256(encoded.encode()).hexdigest()
                 previous = self._booking_attempt(attempt_key)
                 if previous is not None:
