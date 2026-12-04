@@ -829,3 +829,21 @@ def update_owner_appointment_schedule(connection, business_id, appointment_id, *
         """UPDATE appointments SET staff_id = ?, start_datetime = ?, end_datetime = ?, updated_at = ?
            WHERE business_id = ? AND id = ?""",
         (staff_id, start, end, revision, business_id, appointment_id))
+
+
+def get_owner_booking_attempt(connection, business_id, owner_user_id, attempt_key):
+    return connection.execute(
+        """SELECT request_digest, appointment_id FROM owner_booking_attempts
+           WHERE business_id = ? AND owner_user_id = ? AND attempt_key = ?""",
+        (business_id, owner_user_id, attempt_key),
+    ).fetchone()
+
+
+def create_owner_booking_attempt(connection, business_id, owner_user_id, attempt_key,
+                                 request_digest=None, appointment_id=None):
+    connection.execute(
+        """INSERT INTO owner_booking_attempts
+           (business_id, owner_user_id, attempt_key, request_digest, appointment_id)
+           VALUES (?, ?, ?, ?, ?)""",
+        (business_id, owner_user_id, attempt_key, request_digest, appointment_id),
+    )

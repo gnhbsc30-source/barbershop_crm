@@ -654,3 +654,146 @@ def test_foreign_owner_cannot_read_or_move_appointment(client, owner, booked_own
         assert client.get(location, headers=scoped).status_code == 404
         assert move(client, booked_owner, scoped, {"staff_id": 2}).status_code == 404
         assert stored() == before
+
+
+ATTEMPT_KEY = "b7be6455-b7ec-4d82-bd7f-c63761eb38f2"
+RESOLVE_ATTEMPT = ROOT + "/appointment-attempts/resolve"
+
+
+@pytest.mark.parametrize("guest", [False, True])
+def test_keyed_owner_booking_replays_same_appointment(client, owner, schedule_clock, http_data, guest):
+    customer = {"type": "NEW", "name": "Synthetic walk-in"} if guest else None
+    body = booking_body(client, owner, customer=customer)
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    first = client.post(ROOT + "/appointments", headers=headers, json=body)
+    assert first.status_code == 201, first.text
+    replay = client.post(ROOT + "/appointments", headers=headers, json=body)
+    assert replay.status_code == 201 and replay.json() == first.json()
+    assert replay.headers["location"] == first.headers["location"]
+    assert replay.headers["etag"] == first.headers["etag"]
+    result = client.post(RESOLVE_ATTEMPT, headers=headers)
+    assert result.json() == {"saved": True, "appointment_id": first.json()["appointment_id"],
+                             "start_datetime": first.json()["start_datetime"]}
+    different = client.post(ROOT + "/appointments", headers=headers, json={**body, "notes": "different"})
+    assert different.status_code == 409 and different.json()["error"]["code"] == "BOOKING_ATTEMPT_MISMATCH"
+    assert counts(http_data[0]) == (2 if guest else 1, 1, 1, 1)
+
+
+def test_resolution_closes_absent_attempt_before_delayed_booking(client, owner, schedule_clock, http_data):
+    body = booking_body(client, owner, customer={"type": "NEW", "name": "Synthetic delayed guest"})
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    for _ in range(2):
+        result = client.post(RESOLVE_ATTEMPT, headers=headers)
+        assert result.status_code == 200 and result.json() == {"saved": False, "appointment_id": None, "start_datetime": None}
+    delayed = client.post(ROOT + "/appointments", headers=headers, json=body)
+    assert delayed.status_code == 409 and delayed.json()["error"]["code"] == "BOOKING_ATTEMPT_CLOSED"
+    assert counts(http_data[0]) == (1, 1, 0, 0)
+    fresh = {**headers, "Idempotency-Key": "28cb95ec-a274-43d3-8aa1-c59708d6aca8"}
+    assert client.post(ROOT + "/appointments", headers=fresh, json=body).status_code == 201
+    assert counts(http_data[0]) == (2, 1, 1, 1)
+
+
+def test_attempt_write_failure_rolls_back_guest_items_and_appointment(client, owner, schedule_clock, http_data, monkeypatch):
+    body = booking_body(client, owner, customer={"type": "NEW", "name": "Synthetic rollback guest"})
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    with monkeypatch.context() as patch:
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic receipt failure")
+        patch.setattr(repositories, "create_owner_booking_attempt", fail)
+        failure = client.post(ROOT + "/appointments", headers=headers, json=body)
+        assert failure.status_code == 500 and "synthetic receipt failure" not in failure.text
+    assert counts(http_data[0]) == (1, 1, 0, 0)
+    retry = client.post(ROOT + "/appointments", headers=headers, json=body)
+    assert retry.status_code == 201
+    assert counts(http_data[0]) == (2, 1, 1, 1)
+
+
+def test_two_concurrent_confirmations_share_one_receipt(client, owner, schedule_clock, http_data):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    body = booking_body(client, owner, customer={"type": "NEW", "name": "Synthetic concurrent guest"})
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    together = Barrier(2)
+
+    def send():
+        together.wait(timeout=3)
+        return client.post(ROOT + "/appointments", headers=headers, json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(send) for _ in range(2)]
+        first, second = (task.result(timeout=10) for task in tasks)
+    assert first.status_code == second.status_code == 201
+    assert first.json()["appointment_id"] == second.json()["appointment_id"]
+    assert counts(http_data[0]) == (2, 1, 1, 1)
+
+
+def test_resolution_persists_on_restart_with_fresh_owner_auth(http_data, schedule_clock):
+    from test_tenant_context import browser
+
+    def headers_for(client, role):
+        response = login(client, http_data[2][role])
+        assert response.status_code == 200
+        return {"Origin": "http://127.0.0.1:8000", "X-CSRF-Token": response.json()["csrf_token"],
+                "Idempotency-Key": ATTEMPT_KEY}
+
+    with browser() as first:
+        headers = headers_for(first, "OWNER")
+        result = first.post(ROOT + "/appointments", headers=headers, json=booking_body(first, headers))
+        assert result.status_code == 201
+    with browser() as restarted:
+        assert restarted.post(RESOLVE_ATTEMPT, headers=headers).status_code == 401
+        assert restarted.post(RESOLVE_ATTEMPT, headers=headers_for(restarted, "CUSTOMER")).status_code == 403
+        new_owner = headers_for(restarted, "OWNER")
+        assert restarted.post(RESOLVE_ATTEMPT, headers={**new_owner, "Idempotency-Key": "not-a-key"}).status_code == 422
+        recovered = restarted.post(RESOLVE_ATTEMPT, headers=new_owner)
+        assert recovered.json() == {"saved": True, "appointment_id": result.json()["appointment_id"],
+                                    "start_datetime": result.json()["start_datetime"]}
+
+
+def test_concurrent_resolution_and_creation_have_one_authoritative_outcome(client, owner, schedule_clock, http_data):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    body = booking_body(client, owner)
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    together = Barrier(2)
+
+    def send(path, **kwargs):
+        together.wait(timeout=3)
+        return client.post(path, headers=headers, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        creation = pool.submit(send, ROOT + "/appointments", json=body)
+        resolution = pool.submit(send, RESOLVE_ATTEMPT)
+        booked, receipt = creation.result(timeout=10), resolution.result(timeout=10)
+    assert receipt.status_code == 200
+    if receipt.json()["saved"]:
+        assert booked.status_code == 201
+        assert receipt.json()["appointment_id"] == booked.json()["appointment_id"]
+        assert counts(http_data[0]) == (1, 1, 1, 1)
+    else:
+        assert booked.status_code == 409 and booked.json()["error"]["code"] == "BOOKING_ATTEMPT_CLOSED"
+        assert counts(http_data[0]) == (1, 1, 0, 0)
+
+
+def test_receipt_is_scoped_to_the_owner_even_within_same_business(client, owner, schedule_clock, http_data):
+    from types import MappingProxyType
+    from app.services.authentication import IdentityReference, hash_access_secret
+
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    booked = client.post(ROOT + "/appointments", headers=headers, json=booking_body(client, headers))
+    assert booked.status_code == 201
+    selector, secret = "R" * 16, "I" * 43
+    execute(http_data[0], "INSERT INTO users (id,business_id,username,password_hash,role) VALUES (2,1,?,?,'OWNER')",
+            (selector, hash_access_secret(secret)))
+    app.state.auth_identities = MappingProxyType({
+        **app.state.auth_identities, selector: IdentityReference("user", 1, 2),
+    })
+    second = login(client, selector + "." + secret)
+    assert second.status_code == 200
+    private = client.post(RESOLVE_ATTEMPT, headers={**headers, "X-CSRF-Token": second.json()["csrf_token"]})
+    assert private.status_code == 200 and private.json()["saved"] is False
+    original = login(client, http_data[2]["OWNER"])
+    recovered = client.post(RESOLVE_ATTEMPT, headers={**headers, "X-CSRF-Token": original.json()["csrf_token"]})
+    assert recovered.json()["appointment_id"] == booked.json()["appointment_id"]

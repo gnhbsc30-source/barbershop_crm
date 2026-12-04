@@ -7,20 +7,26 @@
 
 **Phase:** Two-sided local development MVP → OWNER calendar
 
-**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). The Stage 30B.4C owner calendar is a separate development checkpoint.
+**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery is a separate development checkpoint.
 
 **Main regression baseline:** **653 Python tests passed** with the merged server code.
 
-**Next steps:** Independently review Stage 30B.4C against ADR-045 through ADR-049 and the product requirements. Do not merge, deploy, or start the next milestone without explicit approval.
+**Next steps:** Independently review OWNER create recovery against ADR-050 and the product requirements. After explicit approval, revisit cancellation and attendance. Do not merge, deploy, or start the next milestone without explicit approval.
 
 **STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
 
-### Stage 30B.4C — owner calendar and basic appointment management
+### OWNER booking reliability checkpoint
+
+- The owner who loses a create response can reload the same tab, resolve the opaque attempt key, and open the existing appointment. If no appointment committed, the server closes that key so a delayed original request cannot create after the check.
+- Same-key confirmations are protected transactionally, including guest creation and booked items. The browser does not store appointment data or credentials. Tab closure or clearing browser storage can remove the lookup key.
+- Existing development fixtures adopt the additive receipt table on a keyed write; startup remains read-only and the seed fingerprint stays unchanged. No production deployment, new receipt retention policy, customer-side recovery, or cancellation/status mutations are included. See ADR-050.
+
+### Stage 30B.4C — merged owner calendar and basic appointment management
 
 - Add a Hebrew RTL, responsive OWNER-only agenda with day/week views, date navigation, active-staff filtering, and server-cursor pagination. Historical appointments for inactive staff remain visible in the unfiltered calendar. Phone and notes appear only on the private appointment detail, not on the agenda.
 - Use the approved OWNER API for customer lookup, walk-in guest creation, ordered services, a staff-specific availability/price review, explicit appointment confirmation and conditional staff/date/time move. Successful moves reload the authoritative detail; stale edits require a fresh view before another attempt.
 - Session, role, tenant, booking policy, conflict handling and exact prices remain server-owned. Writes reuse the origin and session-bound CSRF checks; edits forward the observed strong ETag. No backend, schema or runtime dependencies changed.
-- If a create response is uncertain, the same session and document prompt the owner to check the affected date in the unfiltered calendar before creating another appointment. Owner links and Back/Forward preserve this prompt. A full reload resets this in-memory prompt; always check the calendar before retrying after a disconnect. Conditional moves refresh appointment detail if their response is uncertain.
+- If a create response is uncertain, the same session and document prompt the owner to check the affected date in the unfiltered calendar before creating another appointment. Owner links and Back/Forward preserve this prompt. A full reload reset this in-memory prompt in PR #9; ADR-050 replaces this behavior on the recovery branch. Conditional moves refresh appointment detail if their response is uncertain.
 - Cancellation, attendance/status mutations, schedule overrides, production access, native zoom/screen-reader checks and deployment are outside this checkpoint. Revisit cancellation and attendance only after reviewing the relevant policy and obtaining approval.
 
 ### Stage 30B.4B — merged customer booking checkpoint

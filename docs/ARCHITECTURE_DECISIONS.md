@@ -688,6 +688,17 @@ Validate the exact interval using booked duration, active compatible destination
 
 ---
 
+## ADR-050 — Durable outcome for an OWNER booking attempt
+
+**Decision:** Protect a confirmed OWNER Web create with a random UUID v4 sent in `Idempotency-Key`. The browser keeps the opaque key as the only value in storage scoped to the current tab, business URL, and verified owner. It stores neither customer details nor credentials. If tab storage is unavailable, the Web form does not submit the create. This does not change CUSTOMER booking or conditional OWNER moves.
+
+- The server scopes the key to the authenticated business and owner. It persists the appointment reference and a digest of the normalized confirmed input in the same write transaction as the appointment, item snapshots, and guest if any. Repeating the same input returns the same appointment; changed input with the same key is rejected. The current execution path still validates CSRF, tenant, scheduling policy, final availability, and exact price. Existing unkeyed API consumers remain supported.
+- After an ambiguous outcome, the Web form blocks another new booking until the owner resolves the key or the tab storage is lost. A CSRF-protected `POST /api/v1/owner/appointment-attempts/resolve` returns only the saved appointment ID and business-local start, or closes an absent key in the same serialized write boundary. A delayed request cannot create with a closed key. The client never resubmits customer details automatically.
+- Startup and fixture validation stay read-only. The first authenticated, keyed create or resolution adds the receipt table transactionally to the validated local fixture. The baseline schema and its sealed fixture fingerprint stay unchanged. There is no reset, credential rotation, or production migration; restarts preserve existing receipts.
+- Closing a tab or clearing its storage can lose the local lookup identifier. Receipt/tombstone retention, bounds for an exposed production API, shared/persistent storage deployment, and customer-side recovery require separate decisions. The initial implementation does not prune keys, since early expiry could reopen a duplicate window. Do not deploy this local-only setup to customers.
+
+---
+
 ## Architecture Principle — Complexity-Driven Structure
 
 The project does not introduce classes, files, abstractions, interfaces, or design patterns merely for stylistic or "professional-looking" structure.

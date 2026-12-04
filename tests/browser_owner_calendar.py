@@ -26,7 +26,9 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
         monkeypatch.setattr(service, "datetime", SchedulingClock)
     monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
     requests = []
+    attempts = []
     drop_next = [False]
+    drop_before_write = [False]
     stale_next = [False]
     owner_path = "/api/v1/owner/appointments"
 
@@ -51,6 +53,12 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
                     assert headers["x-barbershop-slug"] == "first"
                     if request.method in ("POST", "PATCH"):
                         assert headers["x-csrf-token"]
+                if request.method == "POST" and url.path == owner_path:
+                    attempts.append(headers["idempotency-key"])
+                    if drop_before_write[0]:
+                        drop_before_write[0] = False
+                        route.abort()
+                        return
                 if stale_next[0] and request.method == "PATCH" and url.path.startswith(owner_path + "/"):
                     # Simulate a concurrent successful edit before the browser's conditional edit.
                     update = client.patch(path, headers=headers, json={"start_datetime": "2027-01-04T10:30:30.123456"})
@@ -148,25 +156,40 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
             drop_next[0] = True
             click("אישור ושמירת תור")
             expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_be_visible()
-            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
-            # Back through the booking entry to the earlier calendar, then open booking again.
-            # Ordinary internal links must keep the same document and its recovery guard.
+            # Back out of the booking and reload the previous document. The only
+            # storage value is the opaque attempt key, not the booking or guest.
             page.go_back()
             page.go_back()
-            expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_be_visible()
-            expect(page.get_by_role("link", name="קביעת תור חדש")).to_have_count(0)
+            page.reload()
+            expect(page.get_by_role("heading", name="בדיקת ניסיון הזמנה")).to_be_visible()
             page.get_by_role("link", name="תור חדש", exact=True).click()
-            expect(page.get_by_role("heading", name="יומן תורים")).to_be_visible()
+            expect(page.get_by_label("סוג לקוח")).to_have_count(0)
+            assert page.evaluate("Object.values(sessionStorage)") == [attempts[-1]]
+            assert page.evaluate("localStorage.length") == 0
+            click("בדיקת ניסיון ההזמנה")
+            expect(page.get_by_text("התור כבר נשמר. אין צורך לקבוע אותו שוב.")).to_be_visible()
+            click("פתיחת התור שנשמר")
+            expect(page.get_by_role("heading", name="פרטי תור")).to_be_visible()
             expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
-            page.evaluate("window.dispatchEvent(new Event('focus'))")
-            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
-            page.go_back()
-            expect(page.get_by_role("heading", name="יומן תורים")).to_be_visible()
-            page.go_forward()
-            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
-            assert page.evaluate("localStorage.length + sessionStorage.length") == 0
-            click("בדקתי את היומן")
-            expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_have_count(0)
+            expect(page.get_by_text("11:30–12:15", exact=True)).to_be_visible()
+            assert page.evaluate("sessionStorage.length") == 0
+
+            # The other uncertainty case never reaches the server. Reconciling
+            # the key closes that attempt and lets the owner safely start fresh.
+            new_booking("13:30")
+            page.get_by_label("סוג לקוח").select_option("NEW")
+            page.get_by_label("שם האורח").fill("אורח שלא נשמר")
+            click("בדיקת זמינות ומחיר")
+            drop_before_write[0] = True
+            click("אישור ושמירת תור")
+            expect(page.get_by_role("heading", name="בדיקת ניסיון הזמנה")).to_be_visible()
+            page.reload()
+            click("בדיקת ניסיון ההזמנה")
+            expect(page.get_by_text("לא נקבע תור. אפשר להתחיל הזמנה חדשה.")).to_be_visible()
+            click("חזרה ליומן")
+            expect(page.get_by_role("link", name="קביעת תור חדש")).to_be_visible()
+            assert page.evaluate("sessionStorage.length") == 0
+            assert len(set(attempts)) == len(attempts) == 3
             assert sum(method == "POST" and path == owner_path and status == 201
                        for method, path, status in requests) == 2
             assert not errors

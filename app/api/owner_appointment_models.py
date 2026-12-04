@@ -117,3 +117,9 @@ class OwnerAppointmentEdit(StrictModel):
         if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("INVALID_PATCH")
         return self
+
+
+class BookingAttemptResolution(StrictModel):
+    saved: bool
+    appointment_id: PositiveID | None
+    start_datetime: str | None

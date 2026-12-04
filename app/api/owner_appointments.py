@@ -16,7 +16,7 @@ from app.api.booking_dependencies import positive_query, query_keys, read_custom
 from app.api.customer_booking_models import StrictModel, request_contract
 from app.api.owner_appointment_models import (
     AppointmentDetail, BookingOptions, CalendarAppointment, CustomerPage,
-    OwnerAppointmentEdit, OwnerBooking, OwnerSlot, SlotQuote, validated_phone,
+    OwnerAppointmentEdit, OwnerBooking, OwnerSlot, SlotQuote, BookingAttemptResolution, validated_phone,
 )
 from app.core import booking_clock
 from app.api.tenant_context import check_tenant_header
@@ -61,6 +61,7 @@ def execute_owner(request, context, operation, *, scheduling=False):
             "CUSTOMER_PHONE_ALREADY_EXISTS": 409, "APPOINTMENT_NOT_EDITABLE": 409,
             "BOOKED_SERVICE_INACTIVE": 409, "APPOINTMENT_VERSION_MISMATCH": 412,
             "BOOKING_OPTIONS_LIMIT_EXCEEDED": 503,
+            "BOOKING_ATTEMPT_CLOSED": 409, "BOOKING_ATTEMPT_MISMATCH": 409,
         }
         raise AuthHTTPError(statuses.get(error.code, 422), error.code) from None
     except sqlite3.OperationalError as error:
@@ -177,11 +178,29 @@ async def quote(request: Request, context=Depends(require_owner_mutation)):
                                    lambda service: SlotQuote.model_validate(service.quote(data)), scheduling=True)
 
 
+def booking_attempt_key(request: Request, *, required: bool):
+    values = request.headers.getlist("idempotency-key")
+    if not values and not required:
+        return None
+    if len(values) != 1 or not re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", values[0]):
+        raise AuthHTTPError(422, "INVALID_BOOKING_ATTEMPT")
+    return values[0]
+
+
+@router.post("/appointment-attempts/resolve", response_model=BookingAttemptResolution)
+def resolve_attempt(request: Request, context=Depends(require_owner_mutation)):
+    query_keys(request)
+    key = booking_attempt_key(request, required=True)
+    return execute_owner(request, context, lambda service: BookingAttemptResolution.model_validate(
+        service.resolve_booking_attempt(key)))
+
+
 @router.post("/appointments", status_code=201, response_model=AppointmentDetail, openapi_extra=request_contract(OwnerBooking))
 async def book(request: Request, context=Depends(require_owner_mutation)):
+    key = booking_attempt_key(request, required=False)
     data = await read_customer_body(request, OwnerBooking, unique_members=True)
     return await run_in_threadpool(execute_owner, request, context, lambda service: service.book(
-        data, lambda detail, etag: detail_response(detail, etag, status=201)), scheduling=True)
+        data, lambda detail, etag: detail_response(detail, etag, status=201), attempt_key=key), scheduling=True)
 
 
 

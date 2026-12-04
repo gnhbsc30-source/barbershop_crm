@@ -10,6 +10,7 @@ from app.core.config import settings
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATABASE_PATH = BASE_DIR / settings.database_path
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+OWNER_BOOKING_ATTEMPTS_SQL = SCHEMA_PATH.with_name("owner_booking_attempts.sql").read_text(encoding="utf-8")
 
 
 def get_connection() -> sqlite3.Connection:
@@ -91,3 +92,8 @@ def transaction(connection: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         raise
     else:
         connection.commit()
+
+
+def ensure_owner_booking_attempts(connection: sqlite3.Connection) -> None:
+    """Add the receipt table within the caller's authenticated write transaction."""
+    connection.execute(OWNER_BOOKING_ATTEMPTS_SQL)

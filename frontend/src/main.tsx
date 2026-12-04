@@ -10,6 +10,7 @@ import {OwnerCalendar} from './owner-calendar';
 import {OwnerBooking} from './owner-booking';
 import {OwnerDetail} from './owner-detail';
 import {OwnerLink} from './owner-navigation';
+import {beginOwnerAttempt, clearOwnerAttempt, OwnerRecovery, ownerAttemptScope, pendingOwnerAttempt} from './owner-recovery';
 import {businessDay, validDay} from './owner-date';
 import './style.css';
 
@@ -29,7 +30,7 @@ function App() {
   const [bookingHistoryRevision, setBookingHistoryRevision] = useState(0);
   const [ownerRouteRevision, setOwnerRouteRevision] = useState(0);
   const [ownerSaved, setOwnerSaved] = useState<{token: string; id: string}>();
-  const ownerBookingGuard = useRef<{token: string; date: string} | null>(null);
+  const ownerAttemptInFlight = useRef<string | undefined>(undefined);
   const slug = decodeURIComponent(window.location.pathname.split('/')[2]);
   const base = '/b/' + encodeURIComponent(slug);
   const restoreRequest = useRef<AbortController | null>(null);
@@ -41,6 +42,7 @@ function App() {
   const bookingGuard = useRef<string | null>(null);
   const needsBookingCheck = !!session && bookingGuard.current === session.csrf_token;
   const loseSession = useCallback(() => {
+    ownerAttemptInFlight.current = undefined;
     setLogoutPending(false);
     setTenant(undefined);
     setSession(null);
@@ -84,6 +86,7 @@ function App() {
     const controller = new AbortController();
     restoreRequest.current = controller;
     const clearProtectedState = () => {
+      ownerAttemptInFlight.current = undefined;
       setSession(undefined);
       setTenant(undefined);
     };
@@ -121,6 +124,7 @@ function App() {
     const onPopState = () => {
       // A same-document history move between booking routes must enter recovery afresh.
       if (bookingGuard.current !== null) setBookingHistoryRevision(revision => revision + 1);
+      ownerAttemptInFlight.current = undefined;
       setPage(window.location.pathname.split('/').slice(3).join('/'));
       setOwnerRouteRevision(value => value + 1);
       heading.current?.focus();
@@ -201,7 +205,7 @@ function App() {
   async function logout() {
     if (!session || actionPending.current) return;
     bookingGuard.current = null;
-    ownerBookingGuard.current = null;
+    ownerAttemptInFlight.current = undefined;
     setOwnerSaved(undefined);
     restoreRequest.current?.abort();
     actionPending.current = true;
@@ -235,14 +239,12 @@ function App() {
   const ownerToday = businessDay(new Date());
   const ownerRequestedDay = new URLSearchParams(window.location.search).get('date') ?? '';
   const ownerDay = validDay(ownerRequestedDay) ? ownerRequestedDay : ownerToday;
-  const ownerRecoveryDay = session?.principal.role === 'OWNER' && ownerBookingGuard.current?.token === session.csrf_token
-    ? ownerBookingGuard.current.date : undefined;
+  const ownerScope = session?.principal.role === 'OWNER' ? ownerAttemptScope(slug, session.principal.subject) : undefined;
+  const ownerAttempt = ownerScope && pendingOwnerAttempt(ownerScope);
 
-  // Keep the owner's application routes in the same document. A reload loses the
-  // in-memory recovery check, but ordinary links and browser Back/Forward do not.
   function navigateOwner(target: string) {
-    const guard = ownerBookingGuard.current;
-    navigate(guard && guard.token === session?.csrf_token ? 'owner/calendar?date=' + guard.date : target);
+    ownerAttemptInFlight.current = undefined;
+    navigate(target);
   }
   const guarded = page !== '' && page !== 'login';
   const matched = session && tenant?.session === session ? tenant.status : undefined;
@@ -298,16 +300,30 @@ function App() {
             bookingGuard.current = null;
             navigate('book');
           } : undefined}/>
-          : (ownerRecoveryDay || page === 'owner/calendar') ?
-            <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
-              onSessionLost={loseSession} recoveryDay={ownerRecoveryDay} onRecoveryChecked={() => {
-                ownerBookingGuard.current = null;
-                navigate('owner/calendar?date=' + (ownerRecoveryDay ?? ownerDay));
+          : ownerScope && ownerAttempt && ownerAttemptInFlight.current !== ownerAttempt ?
+            <OwnerRecovery key={ownerScope + ownerAttempt} slug={slug} csrf={session.csrf_token}
+              attempt={ownerAttempt} onSessionLost={loseSession} onDone={result => {
+                clearOwnerAttempt(ownerScope, ownerAttempt);
+                if (result.saved) {
+                  setOwnerSaved({token: session.csrf_token, id: result.appointment_id});
+                  navigate('owner/appointments/' + result.appointment_id + '?date=' + result.start_datetime.slice(0, 10));
+                } else navigate('owner/calendar');
               }}/>
-          : owner && (page === 'owner/book' || page === 'owner/book/customer') ?
+          : page === 'owner/calendar' ?
+            <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
+              onSessionLost={loseSession}/>
+          : ownerScope && (page === 'owner/book' || page === 'owner/book/customer') ?
             <OwnerBooking key={ownerRouteRevision} slug={slug} initialDay={ownerDay} csrf={session.csrf_token} onSessionLost={loseSession}
-              onGuard={date => {ownerBookingGuard.current = date ? {token: session.csrf_token, date} : null;}}
-              onUncertain={date => navigate('owner/calendar?date=' + date)}
+              onBegin={() => {
+                const key = beginOwnerAttempt(ownerScope);
+                ownerAttemptInFlight.current = key;
+                return key;
+              }}
+              onSettled={key => {
+                clearOwnerAttempt(ownerScope, key);
+                ownerAttemptInFlight.current = undefined;
+              }}
+              onUncertain={() => navigateOwner('owner/calendar')}
               onBack={() => navigate('owner/calendar?date=' + ownerDay)}
               onSaved={appointment => {
                 setOwnerSaved({token: session.csrf_token, id: appointment.appointment_id});
