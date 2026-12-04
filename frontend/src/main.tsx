@@ -6,6 +6,11 @@ import {api, ApiError} from './api';
 import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
 import {resourceId} from './transport';
+import {OwnerCalendar} from './owner-calendar';
+import {OwnerBooking} from './owner-booking';
+import {OwnerDetail} from './owner-detail';
+import {OwnerLink} from './owner-navigation';
+import {businessDay, validDay} from './owner-date';
 import './style.css';
 
 type Identity = Session | null | undefined;
@@ -22,6 +27,9 @@ function App() {
   const [logoutPending, setLogoutPending] = useState(false);
   const [page, setPage] = useState(() => window.location.pathname.split('/').slice(3).join('/'));
   const [bookingHistoryRevision, setBookingHistoryRevision] = useState(0);
+  const [ownerRouteRevision, setOwnerRouteRevision] = useState(0);
+  const [ownerSaved, setOwnerSaved] = useState<{token: string; id: string}>();
+  const ownerBookingGuard = useRef<{token: string; date: string} | null>(null);
   const slug = decodeURIComponent(window.location.pathname.split('/')[2]);
   const base = '/b/' + encodeURIComponent(slug);
   const restoreRequest = useRef<AbortController | null>(null);
@@ -114,6 +122,7 @@ function App() {
       // A same-document history move between booking routes must enter recovery afresh.
       if (bookingGuard.current !== null) setBookingHistoryRevision(revision => revision + 1);
       setPage(window.location.pathname.split('/').slice(3).join('/'));
+      setOwnerRouteRevision(value => value + 1);
       heading.current?.focus();
     };
     restore();
@@ -192,6 +201,8 @@ function App() {
   async function logout() {
     if (!session || actionPending.current) return;
     bookingGuard.current = null;
+    ownerBookingGuard.current = null;
+    setOwnerSaved(undefined);
     restoreRequest.current?.abort();
     actionPending.current = true;
     setBusy(true);
@@ -215,11 +226,24 @@ function App() {
 
   function navigate(target: string) {
     window.history.pushState(null, '', base + (target ? '/' + target : ''));
-    setPage(target);
+    setPage(target.split('?')[0]);
+    if (target.startsWith('owner/')) setOwnerRouteRevision(value => value + 1);
     heading.current?.focus();
   }
 
   const owner = page.startsWith('owner/');
+  const ownerToday = businessDay(new Date());
+  const ownerRequestedDay = new URLSearchParams(window.location.search).get('date') ?? '';
+  const ownerDay = validDay(ownerRequestedDay) ? ownerRequestedDay : ownerToday;
+  const ownerRecoveryDay = session?.principal.role === 'OWNER' && ownerBookingGuard.current?.token === session.csrf_token
+    ? ownerBookingGuard.current.date : undefined;
+
+  // Keep the owner's application routes in the same document. A reload loses the
+  // in-memory recovery check, but ordinary links and browser Back/Forward do not.
+  function navigateOwner(target: string) {
+    const guard = ownerBookingGuard.current;
+    navigate(guard && guard.token === session?.csrf_token ? 'owner/calendar?date=' + guard.date : target);
+  }
   const guarded = page !== '' && page !== 'login';
   const matched = session && tenant?.session === session ? tenant.status : undefined;
   const allowedRole = owner ? 'OWNER' : 'CUSTOMER';
@@ -257,13 +281,14 @@ function App() {
       : !validDetail ? <p role="alert">התור לא נמצא.</p>
       : <>
         <nav aria-label="ניווט ראשי">
-          <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
           {session.principal.role === 'CUSTOMER' ? <>
+            <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
             <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>
             <a href={base + '/appointments'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>התורים שלי</a>
           </> : <>
-            <a href={base + '/owner/calendar'}>יומן</a>
-            <a href={base + '/owner/book'}>תור חדש</a>
+            <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
+            <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
+            <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
           </>}
         </nav>
         {booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
@@ -273,10 +298,27 @@ function App() {
             bookingGuard.current = null;
             navigate('book');
           } : undefined}/>
+          : (ownerRecoveryDay || page === 'owner/calendar') ?
+            <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
+              onSessionLost={loseSession} recoveryDay={ownerRecoveryDay} onRecoveryChecked={() => {
+                ownerBookingGuard.current = null;
+                navigate('owner/calendar?date=' + (ownerRecoveryDay ?? ownerDay));
+              }}/>
+          : owner && (page === 'owner/book' || page === 'owner/book/customer') ?
+            <OwnerBooking key={ownerRouteRevision} slug={slug} initialDay={ownerDay} csrf={session.csrf_token} onSessionLost={loseSession}
+              onGuard={date => {ownerBookingGuard.current = date ? {token: session.csrf_token, date} : null;}}
+              onUncertain={date => navigate('owner/calendar?date=' + date)}
+              onBack={() => navigate('owner/calendar?date=' + ownerDay)}
+              onSaved={appointment => {
+                setOwnerSaved({token: session.csrf_token, id: appointment.appointment_id});
+                navigate('owner/appointments/' + appointment.appointment_id + '?date=' + appointment.start_datetime.slice(0, 10));
+              }}/>
+          : owner && detailId ?
+            <OwnerDetail key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} id={resourceId(detailId)} day={ownerDay}
+              newlySaved={ownerSaved?.id === detailId && ownerSaved?.token === session.csrf_token}
+              csrf={session.csrf_token} onSessionLost={loseSession}/>
           : guarded && <section>
-            <h2>{page === 'owner/calendar' ? 'יומן תורים'
-              : page === 'book/review' ? 'סקירת ההזמנה' : page === 'owner/book/customer' ? 'בחירת לקוח'
-              : page === 'owner/book' ? 'תור חדש' : 'פרטי תור'}</h2>
+            <h2>{page === 'book/review' ? 'סקירת ההזמנה' : 'פרטי תור'}</h2>
             <p>המסך ייפתח לשימוש בשלב הבא של הפיתוח.</p>
           </section>}
       </>}

@@ -42,3 +42,24 @@ input[type=checkbox], input[type=radio] { min-block-size: auto; accent-color: va
 .booking-summary h2, .booking-summary h3 { margin-block-start: 0; }
 .booking-summary ul { padding-inline-start: 1.4rem; }
 fieldset { min-inline-size: 0; }
+
+.owner-panel { max-inline-size: 60rem; overflow-wrap: anywhere; }
+.owner-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; }
+.owner-heading h2, .owner-heading p, .owner-agenda p { margin-block: .25rem; }
+.owner-controls { display: flex; flex-wrap: wrap; gap: .65rem 1rem; margin-block: 1rem; }
+.owner-controls label, .owner-stack-label { display: grid; gap: .25rem; min-inline-size: 0; max-inline-size: 100%; }
+.owner-controls input, .owner-controls select, .owner-panel form select, .owner-panel form textarea { max-inline-size: 100%; min-inline-size: 0; font: inherit; }
+.owner-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
+.owner-agenda { list-style: none; padding: 0; margin-block: .75rem 1.25rem; }
+.owner-agenda li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .8rem; align-items: start; border-block-start: 1px solid #ae9b82; padding: .65rem .4rem; }
+.owner-agenda a { font-weight: 700; display: inline-flex; flex-wrap: wrap; min-block-size: 44px; align-items: center; }
+.owner-time { font-variant-numeric: tabular-nums; padding-block-start: .5rem; }
+.owner-state { color: var(--leather); font-weight: 700; grid-column: 2; }
+.owner-link-button { display: inline-flex; align-items: center; min-block-size: 44px; color: var(--cream); background: var(--charcoal); padding-inline: 1rem; border-radius: .25rem; }
+.owner-detail-data { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4rem .8rem; }
+.owner-detail-data dd { margin: 0; }
+.owner-note { white-space: pre-wrap; }
+@media (min-width: 600px) {
+  .owner-agenda li { grid-template-columns: 8rem minmax(0, 1fr) auto; padding-inline: .75rem; }
+  .owner-state { grid-column: 3; padding-block-start: .5rem; }
+}

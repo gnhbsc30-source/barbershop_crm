@@ -1,0 +1,174 @@
+"""OWNER calendar integration over the local Web routes and real API contracts."""
+from datetime import datetime, timezone
+from os import environ
+from urllib.parse import urlsplit
+
+from app.core import booking_clock
+from app.core.auth_sessions import InMemorySessionStore
+from app.core.local_security import DEVELOPMENT_ORIGIN
+from app.main import app
+from app.services import appointments, availability, owner_appointments
+from test_tenant_context import browser, http_data, two_businesses
+
+
+def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    _, codes = two_businesses
+    start = datetime(2027, 1, 3, 22, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz else cls(2027, 1, 4, 0)
+
+    for service in (appointments, availability, owner_appointments):
+        monkeypatch.setattr(service, "datetime", SchedulingClock)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    requests = []
+    drop_next = [False]
+    stale_next = [False]
+    owner_path = "/api/v1/owner/appointments"
+
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: start)
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chromium.new_page(viewport={"width": 320, "height": 800}, timezone_id="America/New_York")
+            page.clock.install(time=start)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                path = url.path + (f"?{url.query}" if url.query else "")
+                headers = request.all_headers()
+                if path.startswith("/api/v1/owner/"):
+                    assert headers["x-barbershop-slug"] == "first"
+                    if request.method in ("POST", "PATCH"):
+                        assert headers["x-csrf-token"]
+                if stale_next[0] and request.method == "PATCH" and url.path.startswith(owner_path + "/"):
+                    # Simulate a concurrent successful edit before the browser's conditional edit.
+                    update = client.patch(path, headers=headers, json={"start_datetime": "2027-01-04T10:30:30.123456"})
+                    assert update.status_code == 200
+                    stale_next[0] = False
+                response = client.request(request.method, path, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                requests.append((request.method, path, response.status_code))
+                if drop_next[0] and request.method == "POST" and url.path == owner_path:
+                    assert response.status_code == 201
+                    drop_next[0] = False
+                    route.abort()
+                else:
+                    route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            page.route("**/*", relay)
+
+            def click(name):
+                page.get_by_role("button", name=name, exact=True).click()
+
+            def new_booking(time):
+                page.get_by_role("link", name="תור חדש", exact=True).click()
+                page.get_by_role("checkbox", name="Haircut").check()
+                page.get_by_label("איש צוות לתור").select_option("1")
+                page.get_by_label("שעת התור").fill(time)
+
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first")
+            page.get_by_label("קוד גישה").fill(codes["OWNER"])
+            click("כניסה")
+            page.get_by_role("link", name="יומן", exact=True).click()
+            expect(page.get_by_label("תאריך ביומן")).to_have_value("2027-01-04")
+            expect(page.get_by_role("status").filter(has_text="אין תורים בטווח שנבחר.")).to_be_visible()
+            next_day = page.get_by_role("button", name="הבא", exact=True)
+            next_day.focus()
+            page.keyboard.press("Enter")
+            expect(page.get_by_label("תאריך ביומן")).to_have_value("2027-01-05")
+            click("היום")
+            expect(page.get_by_label("תאריך ביומן")).to_have_value("2027-01-04")
+
+            new_booking("09:00")
+            page.get_by_label("חיפוש לקוח").fill("Synthetic")
+            click("חיפוש")
+            page.get_by_role("radio", name="Synthetic Customer", exact=False).check()
+            click("בדיקת זמינות ומחיר")
+            expect(page.get_by_role("heading", name="בדיקת פרטים ואישור")).to_be_visible()
+            expect(page.get_by_role("heading", name="בדיקת פרטים ואישור")).to_be_focused()
+            assert not any(method == "POST" and path == owner_path for method, path, _ in requests)
+            click("אישור ושמירת תור")
+            expect(page.get_by_text("התור נשמר.", exact=True)).to_be_visible()
+            expect(page.get_by_text("Synthetic Customer", exact=True)).to_be_visible()
+            expect(page.get_by_text("80.00 ₪", exact=True).first).to_be_visible()
+            click("הזזת תור")
+            page.get_by_label("שעה חדשה").fill("10:00")
+            stale_next[0] = True
+            click("שמירת מועד חדש")
+            expect(page.get_by_role("alert").filter(has_text="התור עודכן במקום אחר")).to_be_visible()
+            expect(page.get_by_text("10:30:30.123456–11:15:30.123456", exact=True)).to_be_visible()
+            click("הזזת תור")
+            page.get_by_label("תאריך חדש").fill("2027-01-05")
+            with page.expect_request(lambda request: request.method == "PATCH") as dated_move:
+                click("שמירת מועד חדש")
+            assert dated_move.value.post_data_json == {"start_datetime": "2027-01-05T10:30:30.123456"}
+            expect(page.get_by_text("התור הוזז.", exact=True)).to_be_visible()
+            expect(page.get_by_text("10:30:30.123456–11:15:30.123456", exact=True)).to_be_visible()
+            click("הזזת תור")
+            page.get_by_label("תאריך חדש").fill("2027-01-04")
+            page.get_by_label("שעה חדשה").fill("10:00")
+            click("שמירת מועד חדש")
+            expect(page.get_by_text("התור הוזז.", exact=True)).to_be_visible()
+            expect(page.get_by_text("10:00–10:45", exact=True)).to_be_visible()
+            expect(page.get_by_text("80.00 ₪", exact=True).first).to_be_visible()
+
+            page.get_by_role("link", name="חזרה ליומן").click()
+            expect(page.get_by_role("link", name="Synthetic Customer")).to_be_visible()
+            expect(page.get_by_text("10:00–10:45", exact=True)).to_be_visible()
+            expect(page.get_by_text("טלפון", exact=True)).to_have_count(0)
+            page.get_by_label("סינון צוות").select_option("2")
+            expect(page.get_by_text("אין תורים בטווח שנבחר.", exact=True)).to_be_visible()
+            page.get_by_label("טווח תצוגה").select_option("7")
+            page.get_by_label("סינון צוות").select_option("")
+            expect(page.get_by_role("link", name="Synthetic Customer")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            page.set_viewport_size({"width": 1280, "height": 900})
+            expect(page.get_by_role("link", name="Synthetic Customer")).to_be_visible()
+
+            page.get_by_role("link", name="קביעת תור חדש").click()
+            page.get_by_role("checkbox", name="Haircut").check()
+            page.get_by_label("איש צוות לתור").select_option("1")
+            page.get_by_label("שעת התור").fill("11:30")
+            page.get_by_label("סוג לקוח").select_option("NEW")
+            page.get_by_label("שם האורח").fill("אורח בדיקה")
+            click("בדיקת זמינות ומחיר")
+            expect(page.get_by_role("heading", name="בדיקת פרטים ואישור")).to_be_visible()
+            drop_next[0] = True
+            click("אישור ושמירת תור")
+            expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_be_visible()
+            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
+            # Back through the booking entry to the earlier calendar, then open booking again.
+            # Ordinary internal links must keep the same document and its recovery guard.
+            page.go_back()
+            page.go_back()
+            expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_be_visible()
+            expect(page.get_by_role("link", name="קביעת תור חדש")).to_have_count(0)
+            page.get_by_role("link", name="תור חדש", exact=True).click()
+            expect(page.get_by_role("heading", name="יומן תורים")).to_be_visible()
+            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
+            page.go_back()
+            expect(page.get_by_role("heading", name="יומן תורים")).to_be_visible()
+            page.go_forward()
+            expect(page.get_by_text("אורח בדיקה", exact=True)).to_be_visible()
+            assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+            click("בדקתי את היומן")
+            expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור")).to_have_count(0)
+            assert sum(method == "POST" and path == owner_path and status == 201
+                       for method, path, status in requests) == 2
+            assert not errors
+        finally:
+            chromium.close()
