@@ -646,7 +646,13 @@ def test_chromium_ranked_alternatives_use_exact_selection_and_recover(two_busine
                 expect(section.get_by_role("heading")).to_be_focused()
                 more = section.get_by_role("button", name="חלופות נוספות")
                 if more.count():
-                    more.click()
+                    old_count = section.get_by_role("listitem").count()
+                    more.focus()
+                    page.keyboard.press("Enter")
+                    new_choice = section.get_by_role("listitem").nth(old_count).get_by_role("button")
+                    expect(new_choice).to_be_focused()
+                elif not fully_booked:
+                    pytest.fail("Fixture must expose a second page of alternatives")
                 expected_groups = [2, 3, 4] if fully_booked else [1, 2, 3, 4]
                 options = searches[-1]["options"]
                 assert list(dict.fromkeys(option["priority_group"] for option in options)) == expected_groups
@@ -718,5 +724,102 @@ def test_chromium_ranked_alternatives_use_exact_selection_and_recover(two_busine
             with closing(database.open_development_database(path)) as connection:
                 saved = connection.execute("SELECT staff_id,start_datetime FROM appointments WHERE staff_id=2").fetchall()
                 assert [(row["staff_id"], row["start_datetime"]) for row in saved] == [(2, choice["start_datetime"])]
+        finally:
+            chromium.close()
+
+
+@pytest.mark.parametrize("find_alternatives", [False, True])
+def test_chromium_back_releases_pending_customer_search(two_businesses, monkeypatch, find_alternatives):
+    from playwright.sync_api import expect, sync_playwright
+
+    _, codes = two_businesses
+    start = datetime(2027, 1, 3, 22, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz else cls(2027, 1, 4, 0)
+
+    monkeypatch.setattr(appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(availability, "datetime", SchedulingClock)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    held = []
+    held_booking = []
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: start)
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chromium.new_page(viewport={"width": 320, "height": 800})
+            page.clock.set_fixed_time(start)
+
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                if request.method == "POST" and url.path == "/api/v1/customer/booking-searches" and not held:
+                    assert request.post_data_json["include_alternatives"] is find_alternatives
+                    held.append(route)
+                    return
+                if request.method == "POST" and url.path == "/api/v1/customer/appointments":
+                    held_booking.append(route)
+                    return
+                response = client.request(request.method, target, headers=request.all_headers(),
+                                          content=request.post_data_buffer, follow_redirects=False)
+                client.cookies.clear()
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def button(label):
+                return page.get_by_role("button", name=label, exact=True)
+
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first/book")
+            page.get_by_label("קוד גישה").fill(codes["CUSTOMER"])
+            button("כניסה").click()
+            service = page.get_by_role("checkbox", name="Haircut")
+            staff = page.get_by_label("איש צוות")
+            service.check()
+            button("לבחירת צוות ויום").click()
+            staff.select_option("1")
+            expect(page.get_by_role("radio", name="09:00", exact=True)).to_be_visible()
+
+            if find_alternatives:
+                page.get_by_label("שעה מועדפת").fill("09:00")
+                search_button = button("בדיקת שעה וחיפוש חלופות")
+            else:
+                page.get_by_role("radio", name="09:00", exact=True).check()
+                search_button = button("לבדיקת מחיר ופרטי תור")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/booking-searches")):
+                search_button.click()
+            expect(service).to_be_disabled()
+            assert len(held) == 1
+            page.go_back()
+            expect(page).to_have_url(DEVELOPMENT_ORIGIN + "/b/first/book")
+            expect(service).to_be_enabled(timeout=2000)
+            page.go_forward()
+            expect(staff).to_be_enabled()
+            expect(page.get_by_role("heading", name="בדיקת פרטי התור")).to_have_count(0)
+            expect(page.get_by_role("heading", name="חלופות לשעה שביקשתם")).to_have_count(0)
+            expect(page.get_by_role("heading", name="בדיקת הזמנה שנקטעה")).to_have_count(0)
+            staff.select_option("2")
+            page.get_by_role("radio", name="09:00", exact=True).check()
+            button("לבדיקת מחיר ופרטי תור").click()
+            expect(page.get_by_role("heading", name="בדיקת פרטי התור")).to_be_focused()
+            expect(page.get_by_role("region", name="בדיקת פרטי התור")).to_contain_text("Synthetic Barber B")
+
+            # Abandoning a write is different: unlocking the removed form
+            # must not clear the session's unresolved-booking guard.
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/customer/appointments")):
+                button("אישור וקביעת תור").click()
+            expect(page.get_by_text("שולחים את ההזמנה…")).to_be_visible()
+            assert len(held_booking) == 1
+            page.go_back()
+            expect(page.get_by_role("heading", name="בדיקת הזמנה שנקטעה")).to_be_visible()
+            expect(service).to_have_count(0)
+            button("בדיקה בתורים שלי").click()
+            expect(page.get_by_text("לא נמצאו תורים.")).to_be_visible()
+            assert len(held_booking) == 1
         finally:
             chromium.close()

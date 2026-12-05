@@ -76,25 +76,30 @@ const priorityLabels = {
   3: 'אותו ספר ביום אחר', 4: 'ספר אחר ביום אחר',
 };
 
+const alternativesPageSize = 8;
+
 function AlternativeOptions({results, onSelect}: {results: Alternatives; onSelect: (option: Alternative) => void}) {
-  const [limit, setLimit] = useState(8);
+  const [limit, setLimit] = useState(alternativesPageSize);
   const heading = useRef<HTMLHeadingElement>(null);
+  const firstNewOption = useRef<HTMLButtonElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => { firstNewOption.current?.focus(); }, [limit]);
   return <section aria-labelledby="alternative-heading">
     <h3 id="alternative-heading" ref={heading} tabIndex={-1}>חלופות לשעה שביקשתם</h3>
     <p>המועד {startsAt(results.requested)} אינו זמין. בחירה בחלופה עדיין לא קובעת תור.</p>
     <ol className="alternative-list">
-      {results.options.slice(0, limit).map(option => <li className="booking-summary" key={option.option_id}>
+      {results.options.slice(0, limit).map((option, index) => <li className="booking-summary" key={option.option_id}>
         <p>{priorityLabels[option.priority_group]}</p>
         <p><bdi>{option.staff_name}</bdi> · {startsAt(option.start_datetime)}</p>
         <p><strong><bdi>{option.total_price} ₪</bdi> · {option.total_duration_minutes} דקות</strong></p>
-        <button type="button" aria-label={'לבחירת חלופה: ' + option.staff_name + ', ' +
+        <button type="button" ref={index === limit - alternativesPageSize && limit > alternativesPageSize ? firstNewOption : undefined}
+          aria-label={'לבחירת חלופה: ' + option.staff_name + ', ' +
           option.start_datetime.slice(0, 10) + ' ' + clockLabel(option.start_datetime)} onClick={() => onSelect(option)}>
           לבחירת חלופה
         </button>
       </li>)}
     </ol>
-    {limit < results.options.length && <button type="button" onClick={() => setLimit(value => value + 8)}>חלופות נוספות</button>}
+    {limit < results.options.length && <button type="button" onClick={() => setLimit(limit + alternativesPageSize)}>חלופות נוספות</button>}
   </section>;
 }
 
@@ -106,7 +111,15 @@ function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, o
   const [checkout, setCheckout] = useState<Checkout>({kind: 'choose'});
   const active = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => () => {
+    const controller = active.current;
+    if (!controller) return;
+    active.current = null;
+    controller.abort();
+    // The busy lock belongs to this view's request. The separate booking
+    // guard must survive an interrupted write until history is checked.
+    onBusy(false);
+  }, [onBusy]);
   useEffect(() => { if (checkout.kind === 'review') heading.current?.focus(); }, [checkout.kind]);
 
   function request(start: string) {
@@ -176,8 +189,10 @@ function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, o
           alternativeRetry: !write && action.alternatives ? start : undefined});
       }
     } finally {
-      if (!controller.signal.aborted) onBusy(false);
-      active.current = null;
+      if (active.current === controller) {
+        active.current = null;
+        onBusy(false);
+      }
     }
   }
   if (result.status !== 'ready') return <Status load={result}/>;
