@@ -16,7 +16,7 @@ from app.api.booking_dependencies import positive_query, query_keys, read_custom
 from app.api.customer_booking_models import StrictModel, request_contract
 from app.api.owner_appointment_models import (
     AppointmentDetail, BookingOptions, CalendarAppointment, CustomerPage,
-    OwnerAppointmentEdit, OwnerBooking, OwnerSlot, SlotQuote, BookingAttemptResolution, validated_phone,
+    OwnerAppointmentEdit, OwnerAppointmentStatus, OwnerBooking, OwnerSlot, SlotQuote, BookingAttemptResolution, validated_phone,
 )
 from app.core import booking_clock
 from app.api.tenant_context import check_tenant_header
@@ -60,6 +60,7 @@ def execute_owner(request, context, operation, *, scheduling=False):
             "APPOINTMENT_UNAVAILABLE": 409, "BOOKING_QUOTE_CHANGED": 409,
             "CUSTOMER_PHONE_ALREADY_EXISTS": 409, "APPOINTMENT_NOT_EDITABLE": 409,
             "BOOKED_SERVICE_INACTIVE": 409, "APPOINTMENT_VERSION_MISMATCH": 412,
+            "APPOINTMENT_STATUS_NOT_AVAILABLE": 409, "APPOINTMENT_STATUS_FINAL": 409,
             "BOOKING_OPTIONS_LIMIT_EXCEEDED": 503,
             "BOOKING_ATTEMPT_CLOSED": 409, "BOOKING_ATTEMPT_MISMATCH": 409,
         }
@@ -204,15 +205,31 @@ async def book(request: Request, context=Depends(require_owner_mutation)):
 
 
 
-@router.patch("/appointments/{appointment_id}", response_model=AppointmentDetail,
-              openapi_extra=request_contract(OwnerAppointmentEdit))
-async def edit(appointment_id: str, request: Request, context=Depends(require_owner_mutation)):
-    identifier = positive_query(appointment_id)
+def appointment_if_match(request):
     tokens = request.headers.getlist("if-match")
     if not tokens:
         raise AuthHTTPError(428, "IF_MATCH_REQUIRED")
     if len(tokens) != 1 or re.fullmatch(r'"[a-f0-9]{64}"', tokens[0]) is None:
         raise AuthHTTPError(422, "INVALID_IF_MATCH")
+    return tokens[0]
+
+
+@router.patch("/appointments/{appointment_id}", response_model=AppointmentDetail,
+              openapi_extra=request_contract(OwnerAppointmentEdit))
+async def edit(appointment_id: str, request: Request, context=Depends(require_owner_mutation)):
+    identifier = positive_query(appointment_id)
+    expected = appointment_if_match(request)
     data = await read_customer_body(request, OwnerAppointmentEdit, unique_members=True)
     return await run_in_threadpool(execute_owner, request, context,
-        lambda service: service.edit(identifier, data, tokens[0], detail_response), scheduling=True)
+        lambda service: service.edit(identifier, data, expected, detail_response), scheduling=True)
+
+
+@router.patch("/appointments/{appointment_id}/status", response_model=AppointmentDetail,
+              openapi_extra=request_contract(OwnerAppointmentStatus))
+async def change_status(appointment_id: str, request: Request, context=Depends(require_owner_mutation)):
+    query_keys(request)
+    identifier = positive_query(appointment_id)
+    expected = appointment_if_match(request)
+    data = await read_customer_body(request, OwnerAppointmentStatus, unique_members=True)
+    return await run_in_threadpool(execute_owner, request, context,
+        lambda service: service.change_status(identifier, data.status, expected, detail_response), scheduling=True)

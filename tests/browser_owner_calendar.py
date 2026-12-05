@@ -195,3 +195,103 @@ def test_owner_calendar_booking_move_and_uncertain_response(two_businesses, monk
             assert not errors
         finally:
             chromium.close()
+
+
+def test_owner_calendar_status_confirmation_and_live_grace_period(two_businesses, monkeypatch):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database, repositories
+    from zoneinfo import ZoneInfo
+
+    path, codes = two_businesses
+    zone = ZoneInfo("Asia/Jerusalem")
+    now = datetime(2027, 1, 4, 9, tzinfo=zone)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(owner_appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda value: value == zone.key)
+    with closing(database.open_development_database(path)) as db, database.transaction(db):
+        for hour, fraction in ((10, ""), (11, ".250000")):
+            repositories.create_appointment(
+                db, 1, 1, 1, f"2027-01-04T{hour}:00:00{fraction}", f"2027-01-04T{hour}:45:00{fraction}",
+                items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+    writes = []
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: datetime(2027, 1, 4, 7, tzinfo=timezone.utc))
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chromium.new_page(viewport={"width": 320, "height": 800}, timezone_id="America/New_York")
+            page.clock.set_fixed_time(now)
+
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                headers = request.all_headers()
+                if request.method == "PATCH" and url.path.endswith("/status"):
+                    assert headers["if-match"] and headers["x-csrf-token"] and headers["x-barbershop-slug"] == "first"
+                    writes.append(request.post_data_json["status"])
+                response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def button(label):
+                return page.get_by_role("button", name=label, exact=True)
+
+            def set_time(hour, minute, millisecond):
+                nonlocal now
+                now = now.replace(hour=hour, minute=minute, microsecond=millisecond * 1000)
+                page.clock.set_fixed_time(now)
+
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first")
+            page.get_by_label("קוד גישה").fill(codes["OWNER"])
+            button("כניסה").click()
+            page.get_by_role("link", name="יומן", exact=True).click()
+            customer_links = page.get_by_role("link", name="Synthetic Customer")
+            expect(customer_links).to_have_count(2)
+            customer_links.first.click()
+
+            cancel = button("ביטול תור")
+            cancel.focus()
+            page.keyboard.press("Enter")
+            expect(page.get_by_role("heading", name="אישור ביטול תור")).to_be_focused()
+            button("חזרה ללא שינוי").click()
+            expect(cancel).to_be_focused()
+            assert not writes
+            cancel.click()
+            button("אישור שינוי מצב").click()
+            expect(page.get_by_text("התור בוטל.", exact=True)).to_be_visible()
+            expect(page.get_by_text("בוטל", exact=True)).to_be_visible()
+            expect(cancel).to_have_count(0)
+            page.get_by_role("link", name="חזרה ליומן").click()
+            expect(page.get_by_text("בוטל", exact=True)).to_be_visible()
+
+            customer_links.last.click()
+            expect(cancel).to_be_visible()
+            set_time(11, 0, 250)
+            expect(button("סימון הגיע")).to_be_visible()
+            expect(cancel).to_have_count(0)
+            set_time(11, 5, 249)
+            page.wait_for_timeout(350)  # allow at least one live eligibility tick
+            expect(button("סימון לא הגיע")).to_have_count(0)
+            set_time(11, 5, 250)
+            button("סימון לא הגיע").click()
+            expect(page.get_by_role("heading", name="אישור סימון לא הגיע")).to_be_focused()
+            assert writes == ["CANCELLED"]
+            button("אישור שינוי מצב").click()
+            expect(page.get_by_text("סומן שהלקוח לא הגיע.", exact=True)).to_be_visible()
+            expect(page.get_by_text("לא הגיע", exact=True)).to_be_visible()
+            assert writes == ["CANCELLED", "NO_SHOW"]
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        finally:
+            chromium.close()

@@ -119,6 +119,10 @@ class OwnerAppointmentEdit(StrictModel):
         return self
 
 
+class OwnerAppointmentStatus(StrictModel):
+    status: Literal["CANCELLED", "COMPLETED", "NO_SHOW"]
+
+
 class BookingAttemptResolution(StrictModel):
     saved: bool
     appointment_id: PositiveID | None

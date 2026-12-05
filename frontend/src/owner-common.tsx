@@ -13,6 +13,8 @@ export function ownerError(error: unknown, fallback: string) {
   const messages: Record<string, string> = {
     APPOINTMENT_UNAVAILABLE: 'השעה אינה פנויה. אפשר לבחור מועד אחר.',
     BOOKING_QUOTE_CHANGED: 'המחיר או משך השירות השתנו. יש לבדוק מחדש ולאשר את הפרטים המעודכנים.',
+    APPOINTMENT_STATUS_NOT_AVAILABLE: 'הפעולה אינה זמינה בשעה זו לפי שעון המספרה.',
+    APPOINTMENT_STATUS_FINAL: 'מצב התור כבר סופי ואינו ניתן לשינוי.',
     APPOINTMENT_NOT_EDITABLE: 'כבר לא ניתן להזיז את התור הזה.',
     APPOINTMENT_VERSION_MISMATCH: 'התור עודכן במקום אחר. טענו את הפרטים מחדש לפני שינוי נוסף.',
     BOOKED_SERVICE_INACTIVE: 'אחד משירותי התור אינו פעיל, ולכן לא ניתן להזיז אותו.',

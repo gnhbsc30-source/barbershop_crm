@@ -831,6 +831,13 @@ def update_owner_appointment_schedule(connection, business_id, appointment_id, *
         (staff_id, start, end, revision, business_id, appointment_id))
 
 
+def update_owner_appointment_status(connection, business_id, appointment_id, *, status, cancelled_at, revision):
+    connection.execute(
+        """UPDATE appointments SET status = ?, cancelled_at = ?, updated_at = ?
+           WHERE business_id = ? AND id = ?""",
+        (status, cancelled_at, revision, business_id, appointment_id))
+
+
 def get_owner_booking_attempt(connection, business_id, owner_user_id, attempt_key):
     return connection.execute(
         """SELECT request_digest, appointment_id FROM owner_booking_attempts
