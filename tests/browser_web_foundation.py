@@ -537,6 +537,7 @@ def test_chromium_customer_checkout_requotes_and_persists(two_businesses, monkey
             expect(page.get_by_role("alert")).to_contain_text("אי אפשר להזמין את המועד")
             expect(page.get_by_role("heading", name="התור נקבע")).to_have_count(0)
             assert mutation_statuses == [409, 201, 409]
+            expect(page.get_by_role("button", name="חיפוש חלופות למועד הזה")).to_be_visible()
             page.get_by_role("button", name="הצגת שעות חלופיות").click()
             expect(page.get_by_role("radio", name="11:00", exact=True)).to_be_visible()
             expect(page.get_by_role("radio", name="10:00", exact=True)).to_have_count(0)
@@ -574,5 +575,148 @@ def test_chromium_customer_checkout_requotes_and_persists(two_businesses, monkey
             page.get_by_role("button", name="בדקתי את התורים, להזמנה חדשה").click()
             expect(page.get_by_role("checkbox", name="Haircut")).to_be_visible()
             assert mutation_statuses == [409, 201, 409, 201]
+        finally:
+            chromium.close()
+
+
+@pytest.mark.parametrize("fully_booked", [False, True])
+def test_chromium_ranked_alternatives_use_exact_selection_and_recover(two_businesses, monkeypatch, fully_booked):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database
+    from test_auth_api import execute
+
+    path, codes = two_businesses
+    start = datetime(2027, 1, 3, 22, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz else cls(2027, 1, 4, 0)
+
+    monkeypatch.setattr(appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(availability, "datetime", SchedulingClock)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: start)
+        execute(path, "UPDATE business_working_hours SET end_time='10:30' WHERE day_of_week IN (1,2)")
+        execute(path, "UPDATE working_hours SET end_time='10:30' WHERE day_of_week IN (1,2)")
+        execute(path, "UPDATE business_settings SET alternative_search_window_days=1")
+        execute(path, "UPDATE staff_services SET duration_minutes=30,price=55.25 WHERE business_id=1 AND staff_id=2 AND service_id=1")
+        execute(path, """INSERT INTO appointments(business_id,customer_id,staff_id,start_datetime,end_datetime,status)
+                         VALUES(1,1,1,'2027-01-04T09:00:00',?,'BOOKED')""",
+                ("2027-01-04T10:30:00" if fully_booked else "2027-01-04T09:30:00",))
+        writes = []
+        searches = []
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chromium.new_page(viewport={"width": 320, "height": 800}, timezone_id="America/New_York")
+            page.clock.set_fixed_time(start)
+
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                headers = request.all_headers()
+                response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                if request.method == "POST" and url.path.startswith("/api/v1/customer/"):
+                    assert headers["x-barbershop-slug"] == "first" and headers["x-csrf-token"]
+                    if url.path == "/api/v1/customer/booking-searches":
+                        assert response.status_code == 200, response.text
+                        assert request.post_data_json["start_datetime"] == "2027-01-04T09:00:00"
+                        assert request.post_data_json["include_alternatives"] is True
+                        searches.append(response.json()["alternatives"])
+                    else:
+                        writes.append((url.path, request.post_data_json, response.status_code))
+                        if fully_booked and response.status_code == 201:
+                            route.abort("failed")  # The alternative was committed; only delivery failed.
+                            return
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def button(name):
+                return page.get_by_role("button", name=name, exact=True)
+
+            def choose_other_barber(price):
+                section = page.get_by_role("region", name="חלופות לשעה שביקשתם")
+                expect(section.get_by_role("heading")).to_be_focused()
+                more = section.get_by_role("button", name="חלופות נוספות")
+                if more.count():
+                    more.click()
+                expected_groups = [2, 3, 4] if fully_booked else [1, 2, 3, 4]
+                options = searches[-1]["options"]
+                assert list(dict.fromkeys(option["priority_group"] for option in options)) == expected_groups
+                cards = section.get_by_role("listitem")
+                expect(cards).to_have_count(len(options))
+                for card, option in zip(cards.all(), options, strict=True):
+                    expect(card).to_contain_text(option["staff_name"])
+                    expect(card).to_contain_text(option["total_price"])
+                    expect(card).to_contain_text(f'{option["total_duration_minutes"]} דקות')
+                index = next(i for i, option in enumerate(options) if option["priority_group"] == 2)
+                expect(cards.nth(index)).to_contain_text(price)
+                cards.nth(index).get_by_role("button").click()
+                expect(page.get_by_role("heading", name="בדיקת פרטי התור")).to_be_focused()
+                quote = page.get_by_role("region", name="בדיקת פרטי התור")
+                expect(quote).to_contain_text("Synthetic Barber B")
+                expect(quote).to_contain_text(price)
+                expect(quote).to_contain_text("30 דקות")
+                return options[index]
+
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first/book")
+            page.get_by_label("קוד גישה").fill(codes["CUSTOMER"])
+            button("כניסה").click()
+            page.get_by_role("checkbox", name="Haircut").check()
+            button("לבחירת צוות ויום").click()
+            page.get_by_label("איש צוות").select_option("1")
+            if fully_booked:
+                expect(page.get_by_text("אין שעות פנויות לספר הזה ביום שבחרתם.")).to_be_visible()
+            else:
+                expect(page.get_by_role("radio", name="09:30", exact=True)).to_be_visible()
+            page.get_by_label("שעה מועדפת").fill("09:00")
+            button("בדיקת שעה וחיפוש חלופות").click()
+            choice = choose_other_barber("55.25")
+            assert writes == []
+            assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+
+            if fully_booked:
+                app.state.booking_contexts.expire_search_context(searches[-1]["search_id"])
+                expected_error = "רשימת החלופות כבר לא עדכנית"
+                expected_status = 410
+                refreshed_price = "55.25"
+            else:
+                execute(path, "UPDATE staff_services SET price=61.10 WHERE business_id=1 AND staff_id=2 AND service_id=1")
+                expected_error = "פרטי ההזמנה השתנו"
+                expected_status = 409
+                refreshed_price = "61.10"
+
+            confirm = button("אישור וקביעת תור")
+            confirm.click()
+            expect(page.get_by_role("alert").filter(has_text=expected_error)).to_be_visible()
+            assert writes[-1][0].endswith(f"/{searches[0]['search_id']}/selection")
+            assert writes[-1][1]["option_id"] == choice["option_id"]
+            assert writes[-1][1]["confirmation"]["total_price"] == "55.25"
+            assert writes[-1][2] == expected_status
+            expect(confirm).to_have_count(0)
+            button("חיפוש חלופות למועד הזה").click()
+            choice = choose_other_barber(refreshed_price)
+            assert len(writes) == 1
+            confirm.click()
+            if fully_booked:
+                expect(page.get_by_role("alert").filter(has_text="לא התקבל אישור מהשרת")).to_be_visible()
+                button("בדיקה בתורים שלי").click()
+            else:
+                expect(page.get_by_role("heading", name="התור נקבע")).to_be_focused()
+                page.get_by_role("link", name="לכל התורים שלי").click()
+            expect(page.get_by_role("heading", name="התורים שלי")).to_be_visible()
+            expect(page.get_by_text(refreshed_price + " ₪", exact=True).last).to_be_visible()
+            assert writes[-1][0].endswith(f"/{searches[-1]['search_id']}/selection") and writes[-1][2] == 201
+            with closing(database.open_development_database(path)) as connection:
+                saved = connection.execute("SELECT staff_id,start_datetime FROM appointments WHERE staff_id=2").fetchall()
+                assert [(row["staff_id"], row["start_datetime"]) for row in saved] == [(2, choice["start_datetime"])]
         finally:
             chromium.close()

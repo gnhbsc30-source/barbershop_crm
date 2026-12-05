@@ -9,9 +9,15 @@ type Slot = {start_datetime: string; end_datetime: string};
 type Item = {service_id: ResourceId; service_name: string; duration_minutes: number; price: string};
 type Quote = Slot & {staff_id: ResourceId; staff_name: string; items: Item[]; total_duration_minutes: number; total_price: string; currency: 'ILS'};
 type Appointment = Quote & {appointment_id: ResourceId; status: 'BOOKED' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW'};
-type Search = {requested_availability: {available: boolean; quote: Quote | null}};
-type Checkout = {kind: 'choose' | 'quoting' | 'saving'} | {kind: 'review'; quote: Quote} |
-  {kind: 'conflict' | 'error' | 'uncertain'; message: string};
+type Alternative = Quote & {option_id: string; priority_group: 1 | 2 | 3 | 4};
+type Search = {requested_availability: {available: boolean; quote: Quote | null};
+  alternatives: {search_id: string | null; options: Alternative[]} | null};
+type Alternatives = {searchId: string; requested: string; options: Alternative[]};
+type Review = {quote: Quote; alternative?: {results: Alternatives; optionId: string}};
+type Checkout = {kind: 'choose' | 'quoting' | 'saving'} | ({kind: 'review'} & Review) |
+  {kind: 'options'; results: Alternatives} |
+  {kind: 'conflict' | 'error' | 'uncertain'; message: string; alternativeRetry?: string};
+type Action = {kind: 'search'; start: string; alternatives: boolean} | {kind: 'book'; review: Review};
 type IdentityProps = {slug: string; onSessionLost: () => void};
 type BookingProps = IdentityProps & {csrfToken: string; onBooked: (value: Appointment) => void; onBusy: (busy: boolean) => void; onUncertain: () => void; onBookingGuard: (active: boolean) => void};
 
@@ -65,55 +71,109 @@ function Status({load}: {load: Load<unknown>}) {
   return null;
 }
 
-function Times({slug, query, onSessionLost, csrfToken, onBooked, onBusy, onUncertain, onBookingGuard, staffId, services, onRefresh, openHistory}:
-  BookingProps & {query: string; staffId: ResourceId; services: ResourceId[]; onRefresh: () => void; openHistory: () => void}) {
+const priorityLabels = {
+  1: 'אותו ספר באותו יום', 2: 'ספר אחר באותו יום',
+  3: 'אותו ספר ביום אחר', 4: 'ספר אחר ביום אחר',
+};
+
+function AlternativeOptions({results, onSelect}: {results: Alternatives; onSelect: (option: Alternative) => void}) {
+  const [limit, setLimit] = useState(8);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  return <section aria-labelledby="alternative-heading">
+    <h3 id="alternative-heading" ref={heading} tabIndex={-1}>חלופות לשעה שביקשתם</h3>
+    <p>המועד {startsAt(results.requested)} אינו זמין. בחירה בחלופה עדיין לא קובעת תור.</p>
+    <ol className="alternative-list">
+      {results.options.slice(0, limit).map(option => <li className="booking-summary" key={option.option_id}>
+        <p>{priorityLabels[option.priority_group]}</p>
+        <p><bdi>{option.staff_name}</bdi> · {startsAt(option.start_datetime)}</p>
+        <p><strong><bdi>{option.total_price} ₪</bdi> · {option.total_duration_minutes} דקות</strong></p>
+        <button type="button" aria-label={'לבחירת חלופה: ' + option.staff_name + ', ' +
+          option.start_datetime.slice(0, 10) + ' ' + clockLabel(option.start_datetime)} onClick={() => onSelect(option)}>
+          לבחירת חלופה
+        </button>
+      </li>)}
+    </ol>
+    {limit < results.options.length && <button type="button" onClick={() => setLimit(value => value + 8)}>חלופות נוספות</button>}
+  </section>;
+}
+
+function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, onUncertain, onBookingGuard, staffId, services, onRefresh, openHistory}:
+  BookingProps & {query: string; date: string; staffId: ResourceId; services: ResourceId[]; onRefresh: () => void; openHistory: () => void}) {
   const result = useCustomerRead<{slots: Slot[]}>(slug, '/available-slots?' + query, onSessionLost);
   const [selection, setSelection] = useState('');
+  const [preferred, setPreferred] = useState('');
   const [checkout, setCheckout] = useState<Checkout>({kind: 'choose'});
   const active = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => { if (checkout.kind === 'review') heading.current?.focus(); }, [checkout.kind]);
 
-  function request(slot: string) {
-    return {service_ids: services, staff_selection: {type: 'SPECIFIC', staff_id: staffId}, start_datetime: slot};
+  function request(start: string) {
+    return {service_ids: services, staff_selection: {type: 'SPECIFIC', staff_id: staffId}, start_datetime: start};
   }
-  async function run(quote?: Quote) {
-    if (active.current || !selection) return;
-    if (quote) onBookingGuard(true);
+  async function run(action: Action) {
+    if (active.current || checkout.kind === 'uncertain') return;
+    const write = action.kind === 'book';
+    const start = write ? action.review.alternative?.results.requested ?? action.review.quote.start_datetime : action.start;
     const controller = new AbortController();
     active.current = controller;
+    if (write) onBookingGuard(true);
     onBusy(true);
-    setCheckout({kind: quote ? 'saving' : 'quoting'});
+    setCheckout({kind: write ? 'saving' : 'quoting'});
     try {
-      if (quote) {
-        const booked = await customerPost<Appointment>(slug, '/appointments', csrfToken,
-          {...request(quote.start_datetime), confirmation: quoteConfirmation(quote)}, controller.signal);
+      if (write) {
+        const {quote, alternative} = action.review;
+        const confirmation = quoteConfirmation(quote);
+        const booked = alternative
+          ? await customerPost<Appointment>(slug, '/booking-searches/' + encodeURIComponent(alternative.results.searchId) + '/selection',
+            csrfToken, {option_id: alternative.optionId, confirmation}, controller.signal)
+          : await customerPost<Appointment>(slug, '/appointments', csrfToken,
+            {...request(quote.start_datetime), confirmation}, controller.signal);
         if (!controller.signal.aborted) {
           onBookingGuard(false);
           onBooked(booked);
         }
       } else {
-        const {requested_availability: preview} = await customerPost<Search>(slug, '/booking-searches', csrfToken,
-          {...request(selection), include_alternatives: false}, controller.signal);
+        const {requested_availability: preview, alternatives} = await customerPost<Search>(slug, '/booking-searches', csrfToken,
+          {...request(start), include_alternatives: action.alternatives}, controller.signal);
         if (controller.signal.aborted) return;
         if (preview.available && preview.quote) setCheckout({kind: 'review', quote: preview.quote});
-        else setCheckout({kind: 'conflict', message: 'השעה שבחרתם כבר לא פנויה. רעננו את השעות ובחרו מועד אחר.'});
+        else if (alternatives?.search_id && alternatives.options.length) setCheckout({
+          kind: 'options', results: {searchId: alternatives.search_id, requested: start, options: alternatives.options},
+        });
+        else setCheckout({kind: 'conflict', message: action.alternatives
+          ? 'לא נמצאו חלופות בטווח החיפוש. אפשר לנסות יום או איש צוות אחרים.'
+          : 'השעה שבחרתם כבר לא פנויה. רעננו את השעות או חפשו חלופות.',
+          alternativeRetry: action.alternatives ? undefined : start});
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
       const error = failure instanceof ApiError ? failure : null;
-      if (quote && error && error.status < 500) onBookingGuard(false);
+      // An in-flight selection or an interrupted response doesn't prove the
+      // appointment wasn't saved. Preserve the existing history guard.
+      const uncertain = write && (!error || error.status >= 500 || error.message === 'ALTERNATIVE_SELECTION_IN_PROGRESS');
+      if (write && !uncertain) onBookingGuard(false);
       if (error?.status === 401 || error?.message === 'CSRF_FAILED') onSessionLost();
-      else if (error?.message === 'BOOKING_QUOTE_CHANGED') {
-        setCheckout({kind: 'error', message: 'פרטי ההזמנה השתנו. בדקו שוב את המחיר והמשך לפני שתאשרו.'});
-      } else if (error?.status === 409 || error?.message === 'PAST_DATETIME' || error?.message === 'BOOKING_WINDOW_EXCEEDED') {
-        setCheckout({kind: 'conflict', message: 'אי אפשר להזמין את המועד הזה כרגע. רעננו את השעות כדי לבחור מועד אחר.'});
-      } else if (quote && (!error || error.status >= 500)) {
+      else if (uncertain) {
         onUncertain();
         setCheckout({kind: 'uncertain', message: 'לא התקבל אישור מהשרת. בדקו ב״התורים שלי״ אם התור נשמר לפני שתנסו שוב.'});
+      } else if (error?.message === 'BOOKING_QUOTE_CHANGED') {
+        setCheckout({kind: 'error', message: 'פרטי ההזמנה השתנו. בדקו שוב את המחיר והמשך לפני שתאשרו.',
+          alternativeRetry: write && action.review.alternative ? start : undefined});
+      } else if (error?.message === 'ALTERNATIVE_SEARCH_EXPIRED' || error?.message === 'ALTERNATIVE_OPTION_NOT_FOUND') {
+        setCheckout({kind: 'conflict', message: 'רשימת החלופות כבר לא עדכנית. חפשו חלופות מחדש.', alternativeRetry: start});
+      } else if (error?.message === 'PAST_DATETIME' || error?.message === 'MINIMUM_BOOKING_NOTICE_VIOLATION' ||
+          error?.message === 'BOOKING_WINDOW_EXCEEDED') {
+        setCheckout({kind: 'error', message: 'השעה המבוקשת מחוץ לטווח ההזמנות. נסו שעה או תאריך אחרים.'});
+      } else if (error?.status === 409) {
+        setCheckout({kind: 'conflict', message: 'אי אפשר להזמין את המועד הזה כרגע. רעננו את השעות או חפשו חלופות.',
+          alternativeRetry: start});
       } else {
-        setCheckout({kind: 'error', message: 'לא ניתן להשלים את הפעולה כרגע. נסו לבדוק את פרטי ההזמנה שוב.'});
+        setCheckout({kind: 'error', message: error?.status === 429
+          ? 'חיפוש החלופות עמוס כרגע. נסו שוב בעוד כמה דקות.'
+          : 'לא ניתן להשלים את הפעולה כרגע. נסו לבדוק את פרטי ההזמנה שוב.',
+          alternativeRetry: !write && action.alternatives ? start : undefined});
       }
     } finally {
       if (!controller.signal.aborted) onBusy(false);
@@ -121,32 +181,61 @@ function Times({slug, query, onSessionLost, csrfToken, onBooked, onBusy, onUncer
     }
   }
   if (result.status !== 'ready') return <Status load={result}/>;
-  if (!result.data.slots.length) return <p role="status">אין שעות פנויות ביום הזה. אפשר לבחור יום או איש צוות אחרים.</p>;
   const busy = checkout.kind === 'quoting' || checkout.kind === 'saving';
   const blocked = checkout.kind === 'uncertain' || checkout.kind === 'conflict';
+  const slots = result.data.slots;
+  const alternativeRetry = 'alternativeRetry' in checkout && checkout.alternativeRetry;
   return <>
-    <fieldset disabled={busy || blocked}>
+    {!slots.length && <p role="status">אין שעות פנויות לספר הזה ביום שבחרתם.</p>}
+    {!!slots.length && <fieldset disabled={busy || blocked}>
       <legend>שעות זמינות</legend>
       <p>בחירת שעה אינה שומרת תור.</p>
       <div className="slots">
-        {result.data.slots.map(slot => <label className="slot" key={slot.start_datetime}>
+        {slots.map(slot => <label className="slot" key={slot.start_datetime}>
           <input type="radio" name="slot" value={slot.start_datetime} checked={selection === slot.start_datetime}
-            onChange={() => { setSelection(slot.start_datetime); setCheckout({kind: 'choose'}); }}/>
+            onChange={() => { setSelection(slot.start_datetime); setPreferred(''); setCheckout({kind: 'choose'}); }}/>
           <bdi dir="ltr">{clockLabel(slot.start_datetime)}</bdi>
         </label>)}
       </div>
-    </fieldset>
-    {busy && <p role="status">{checkout.kind === 'saving' ? 'שולחים את ההזמנה…' : 'בודקים מועד ומחיר…'}</p>}
+    </fieldset>}
+    {busy && <p role="status">{checkout.kind === 'saving' ? 'שולחים את ההזמנה…' : 'בודקים זמינות ומחיר…'}</p>}
     {'message' in checkout && <p role="alert">{checkout.message}</p>}
     {checkout.kind === 'review' ? <section className="booking-summary" aria-labelledby="quote-heading">
       <h3 id="quote-heading" ref={heading} tabIndex={-1}>בדיקת פרטי התור</h3>
       <Summary quote={checkout.quote}/>
-      <button type="button" onClick={() => void run(checkout.quote)}>אישור וקביעת תור</button>
-    </section> : !busy && !blocked && <button type="button" disabled={!selection} onClick={() => void run()}>
-      לבדיקת מחיר ופרטי תור
-    </button>}
+      <div className="filters">
+        <button type="button" onClick={() => void run({kind: 'book', review: checkout})}>אישור וקביעת תור</button>
+        {checkout.alternative && <button type="button" onClick={() => {
+          if (checkout.alternative) setCheckout({kind: 'options', results: checkout.alternative.results});
+        }}>חזרה לחלופות</button>}
+      </div>
+    </section> : checkout.kind !== 'options' && !!slots.length && !busy && !blocked &&
+      <button type="button" disabled={!selection} onClick={() => void run({kind: 'search', start: selection, alternatives: false})}>
+        לבדיקת מחיר ופרטי תור
+      </button>}
     {checkout.kind === 'conflict' && <button type="button" onClick={onRefresh}>הצגת שעות חלופיות</button>}
-    {checkout.kind === 'uncertain' && <button type="button" onClick={openHistory}>בדיקה בתורים שלי</button>}
+    {alternativeRetry && <button type="button" onClick={() => void run({kind: 'search', start: alternativeRetry, alternatives: true})}>
+      חיפוש חלופות למועד הזה
+    </button>}
+    {checkout.kind === 'options' && <AlternativeOptions key={checkout.results.searchId} results={checkout.results}
+      onSelect={option => setCheckout({kind: 'review', quote: option, alternative: {
+        results: checkout.results, optionId: option.option_id,
+      }})}/>}
+    {checkout.kind === 'uncertain' ? <button type="button" onClick={openHistory}>בדיקה בתורים שלי</button> :
+      <form className="booking-summary" onSubmit={event => {
+        event.preventDefault();
+        if (!busy && /^\d{2}:\d{2}$/.test(preferred)) {
+          void run({kind: 'search', start: date + 'T' + preferred + ':00', alternatives: true});
+        }
+      }}>
+        <h3>מחפשים שעה מסוימת?</h3>
+        <p>אם השעה לא פנויה אצל הספר שבחרתם, נציג תורים חלופיים עם מחיר ומשך.</p>
+        <div className="filters">
+          <label>שעה מועדפת<input dir="ltr" type="time" required value={preferred} disabled={busy}
+            onChange={event => {setPreferred(event.target.value); setSelection(''); setCheckout({kind: 'choose'});}}/></label>
+          <button disabled={busy || !preferred}>בדיקת שעה וחיפוש חלופות</button>
+        </div>
+      </form>}
   </>;
 }
 
@@ -189,7 +278,7 @@ function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy,
     </div>
     {slots && selected && <>
       <button type="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>רענון שעות</button>
-      <Times key={slots + '&refresh=' + refresh} slug={slug} query={slots} onSessionLost={onSessionLost}
+      <Times key={slots + '&refresh=' + refresh} slug={slug} query={slots} date={date} onSessionLost={onSessionLost}
         staffId={selected} services={services} csrfToken={csrfToken} onBooked={onBooked} onBusy={onBusy} onUncertain={onUncertain} onBookingGuard={onBookingGuard}
         onRefresh={() => setRefresh(value => value + 1)} openHistory={openHistory}/>
     </>}
