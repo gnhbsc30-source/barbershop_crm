@@ -63,3 +63,6 @@ fieldset { min-inline-size: 0; }
   .owner-agenda li { grid-template-columns: 8rem minmax(0, 1fr) auto; padding-inline: .75rem; }
   .owner-state { grid-column: 3; padding-block-start: .5rem; }
 }
+
+.alternative-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); display: grid; gap: .75rem; padding-inline-start: 1.75rem; }
+.alternative-list .booking-summary { margin-block: 0; }

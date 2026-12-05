@@ -5,15 +5,21 @@
 
 ## 1. Current Phase
 
-**Phase:** Two-sided local development MVP → OWNER cancellation and attendance
+**Phase:** Two-sided local development MVP → CUSTOMER ranked alternatives
 
-**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery was independently reviewed and merged through PR #10 (merge commit `3ce7a2599b3b501806175c4faaa55d3369529889`). OWNER cancellation and attendance are under local verification.
+**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery was independently reviewed and merged through PR #10 (merge commit `3ce7a2599b3b501806175c4faaa55d3369529889`). OWNER cancellation and attendance were independently reviewed and merged through PR #11 (merge commit `092001c9129b05e47a0fe1f9b9befbf8d85413aa`). CUSTOMER ranked alternatives are under local verification.
 
-**Main regression baseline:** **663 Python tests passed** for merged OWNER create recovery.
+**Main regression baseline:** **672 Python tests passed** for merged OWNER cancellation and attendance.
 
-**Next steps:** Independently review OWNER cancellation and attendance against ADR-051 and the product requirements after opening an approved draft. Do not merge, deploy, or start the next milestone without explicit approval.
+**Next steps:** Independently review CUSTOMER ranked alternatives against ADR-027–030, ADR-042–044 and the product requirements after opening an approved draft. Do not merge, deploy, or start the next milestone without explicit approval.
 
 **STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
+
+### CUSTOMER ranked alternatives checkpoint
+
+- Customers can enter a preferred time for the selected day and staff member even when no slots are listed, or use a late conflict's original requested time to look for alternatives. A still-available preferred time uses the standard direct review.
+- Display the server's order unchanged: same staff/same day, other staff/same day, same staff/later day, other staff/later day. Display exact staff-specific price and duration, with more results revealed without reordering or refetching. The UI does not change search bounds or rank by price.
+- Selecting an option opens the existing explicit review, and confirmation sends the session-bound search ID, option ID and exact quote to the existing selection endpoint. Changed terms or stale results require a fresh search and another confirmation. Uncertain delivery uses the existing same-document customer history guard; nothing is persisted in browser storage. No changes to the scheduling engine, tenancy, pricing, or deployment.
 
 ### OWNER cancellation and attendance checkpoint
 
