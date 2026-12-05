@@ -19,6 +19,16 @@ class OwnerAppointmentError(AppointmentBookingError):
     """Owner-specific domain rejection."""
 
 
+NO_SHOW_GRACE = timedelta(minutes=5)
+
+
+def next_revision(revision, utc_now):
+    try:
+        return max(utc_now, revision + timedelta(microseconds=1)).isoformat(sep=" ", timespec="microseconds")
+    except OverflowError:
+        raise BookingConfigurationError() from None
+
+
 def appointment_etag(business_id, revision, detail):
     encoded = json.dumps([business_id, revision, detail], sort_keys=True, ensure_ascii=True,
                          separators=(",", ":"), allow_nan=False).encode()
@@ -199,14 +209,34 @@ class OwnerAppointments:
                 raise OwnerAppointmentError("APPOINTMENT_UNAVAILABLE")
 
             utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
-            try:
-                new_revision = max(utc_now, revision + timedelta(microseconds=1))
-            except OverflowError:
-                raise BookingConfigurationError() from None
             repositories.update_owner_appointment_schedule(
                 self.connection, self.business_id, appointment_id, staff_id=staff_id,
-                start=start.isoformat(), end=end.isoformat(),
-                revision=new_revision.isoformat(sep=" ", timespec="microseconds"))
+                start=start.isoformat(), end=end.isoformat(), revision=next_revision(revision, utc_now))
+            return prepare_response(*self._detail(appointment_id))
+
+    def change_status(self, appointment_id, status, expected_etag, prepare_response):
+        with transaction(self.connection):
+            current, etag, revision = self._detail(appointment_id, include_revision=True)
+            if etag != expected_etag:
+                raise OwnerAppointmentError("APPOINTMENT_VERSION_MISMATCH")
+            if current["status"] != "BOOKED":
+                raise OwnerAppointmentError("APPOINTMENT_STATUS_FINAL")
+
+            start = datetime.fromisoformat(current["start_datetime"])
+            now = datetime.now()
+            eligible = (
+                (status == "CANCELLED" and now < start)
+                or (status == "COMPLETED" and now >= start)
+                or (status == "NO_SHOW" and now - start >= NO_SHOW_GRACE)
+            )
+            if not eligible:
+                raise OwnerAppointmentError("APPOINTMENT_STATUS_NOT_AVAILABLE")
+
+            utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
+            repositories.update_owner_appointment_status(
+                self.connection, self.business_id, appointment_id, status=status,
+                cancelled_at=utc_now.isoformat(sep=" ", timespec="microseconds") if status == "CANCELLED" else None,
+                revision=next_revision(revision, utc_now))
             return prepare_response(*self._detail(appointment_id))
 
     def _validate_destination(self, staff_id, items):

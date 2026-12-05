@@ -819,3 +819,126 @@ def test_keyed_owner_retry_uses_exact_normalized_wall_time(client, owner, schedu
                           json={**body, "start_datetime": f"2027-01-04T{different}"})
     assert changed.status_code == 409 and changed.json()["error"]["code"] == "BOOKING_ATTEMPT_MISMATCH"
     assert counts(http_data[0]) == (1, 1, 1, 1)
+
+
+@pytest.fixture
+def status_clock(monkeypatch, schedule_clock):
+    from datetime import datetime
+    from app.services import owner_appointments
+
+    class StatusClock(datetime):
+        local = datetime.fromisoformat("2027-01-04T09:00:00")
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.local if tz is None else cls(2027, 1, 4, 7, tzinfo=tz)
+
+    monkeypatch.setattr(owner_appointments, "datetime", StatusClock)
+    return StatusClock
+
+
+@pytest.mark.parametrize(("status", "local", "expected"), [
+    ("CANCELLED", "10:00:00.123455", 200),
+    ("CANCELLED", "10:00:00.123456", 409),
+    ("COMPLETED", "10:00:00.123455", 409),
+    ("COMPLETED", "10:00:00.123456", 200),
+    ("NO_SHOW", "10:05:00.123455", 409),
+    ("NO_SHOW", "10:05:00.123456", 200),
+])
+def test_status_exact_cutoffs_and_final_state(client, owner, status_clock, http_data, status, local, expected):
+    from datetime import datetime
+
+    status_clock.local = datetime.fromisoformat("2027-01-04T" + local)
+    path = http_data[0]
+    identifier = insert_appointment(path, "2027-01-04T10:00:00.123456", "2027-01-04T10:45:00.123456")
+    url = f"{ROOT}/appointments/{identifier}"
+    previous = client.get(url)
+    response = client.patch(url + "/status", headers={**owner, "If-Match": previous.headers["etag"]},
+                            json={"status": status})
+    assert response.status_code == expected, response.text
+    if expected == 409:
+        assert response.json()["error"]["code"] == "APPOINTMENT_STATUS_NOT_AVAILABLE"
+        assert client.get(url).json() == previous.json()
+        assert client.get(url).headers["etag"] == previous.headers["etag"]
+        return
+
+    assert response.json() == {**previous.json(), "status": status}
+    assert response.headers["etag"] == client.get(url).headers["etag"] != previous.headers["etag"]
+    assert client.patch(url + "/status", headers={**owner, "If-Match": previous.headers["etag"]},
+                        json={"status": status}).status_code == 412
+    fresh = {**owner, "If-Match": response.headers["etag"]}
+    final = client.patch(url + "/status", headers=fresh, json={"status": "COMPLETED"})
+    assert final.status_code == 409 and final.json()["error"]["code"] == "APPOINTMENT_STATUS_FINAL"
+    assert client.patch(url, headers=fresh, json={"start_datetime": SLOT["start_datetime"]}).status_code == 409
+    with closing(database.open_development_database(path)) as connection:
+        recorded = connection.execute("SELECT cancelled_at FROM appointments WHERE id=?", (identifier,)).fetchone()
+    assert (recorded["cancelled_at"] is not None) == (status == "CANCELLED")
+
+
+def test_cancellation_reopens_slot_and_preserves_history_and_recovery(client, owner, status_clock, http_data):
+    headers = {**owner, "Idempotency-Key": ATTEMPT_KEY}
+    created = client.post(ROOT + "/appointments", headers=headers, json=booking_body(client, owner))
+    assert created.status_code == 201, created.text
+    assert client.post(ROOT + "/appointment-quotes", headers=owner, json=SLOT).json()["available"] is False
+    result = client.patch(created.headers["location"] + "/status",
+                          headers={**owner, "If-Match": created.headers["etag"]}, json={"status": "CANCELLED"})
+    assert result.status_code == 200, result.text
+    assert client.post(ROOT + "/appointment-quotes", headers=owner, json=SLOT).json()["available"] is True
+    recovered = client.post(RESOLVE_ATTEMPT, headers=headers)
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json() == {"saved": True, "appointment_id": created.json()["appointment_id"],
+                                "start_datetime": SLOT["start_datetime"]}
+    assert client.get(created.headers["location"]).json()["status"] == "CANCELLED"
+    assert counts(http_data[0]) == (1, 1, 1, 1)
+    assert login(client, http_data[2]["CUSTOMER"]).status_code == 200
+    detail = client.get("/api/v1/customer/appointments/" + str(created.json()["appointment_id"]))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "CANCELLED"
+
+
+def test_status_requires_owner_csrf_strong_revision_and_strict_body(client, http_data, status_clock):
+    identifier = insert_appointment(http_data[0], SLOT["start_datetime"], "2027-01-04T10:45:00")
+    url = f"{ROOT}/appointments/{identifier}"
+    mutation = url + "/status"
+    payload = {"status": "CANCELLED"}
+    assert client.patch(mutation, headers={"Origin": "http://127.0.0.1:8000"}, json=payload).status_code == 401
+    for role, denied in (("CUSTOMER", 403), ("OWNER", None)):
+        login_result = login(client, http_data[2][role])
+        headers = {"Origin": "http://127.0.0.1:8000", "X-CSRF-Token": login_result.json()["csrf_token"]}
+        if denied:
+            assert client.patch(mutation, headers=headers, json=payload).status_code == denied
+    version = client.get(url).headers["etag"]
+    assert client.patch(mutation, headers={"Origin": headers["Origin"], "If-Match": version}, json=payload).status_code == 403
+    assert client.patch(mutation, headers=headers, json=payload).status_code == 428
+    assert client.patch(mutation, headers={**headers, "If-Match": "*"}, json=payload).status_code == 422
+    current = {**headers, "If-Match": version}
+    for invalid in ({"status": "BOOKED"}, {"status": "CANCELLED", "staff_id": 1}):
+        assert client.patch(mutation, headers=current, json=invalid).status_code == 422
+    assert client.get(url).json()["status"] == "BOOKED"
+
+
+def test_status_is_tenant_scoped_and_rolls_back_unprepared_response(client, owner, status_clock, http_data, monkeypatch):
+    from app.api import owner_appointments
+
+    path = http_data[0]
+    local = insert_appointment(path, SLOT["start_datetime"], "2027-01-04T10:45:00")
+    execute(path, "INSERT INTO businesses(id,business_name) VALUES (2,'Foreign')")
+    execute(path, "INSERT INTO customers(id,business_id,name,customer_type) VALUES (2,2,'Foreign','GUEST')")
+    execute(path, "INSERT INTO staff(id,business_id,name) VALUES (9,2,'Foreign')")
+    execute(path, "INSERT INTO services(id,business_id,name,default_duration_minutes,default_price) VALUES (9,2,'Foreign',45,80)")
+    foreign = insert_appointment(path, SLOT["start_datetime"], "2027-01-04T10:45:00",
+                                 business=2, customer=2, staff=9, service=9)
+    url = f"{ROOT}/appointments/{local}"
+    version = client.get(url).headers["etag"]
+    headers = {**owner, "If-Match": version}
+    payload = {"status": "CANCELLED"}
+    assert client.patch(f"{ROOT}/appointments/{foreign}/status", headers=headers, json=payload).status_code == 404
+
+    def cannot_prepare(*_args):
+        raise ValueError("Synthetic response failure")
+
+    with monkeypatch.context() as localpatch:
+        localpatch.setattr(owner_appointments, "detail_response", cannot_prepare)
+        assert client.patch(url + "/status", headers=headers, json=payload).status_code == 500
+    detail = client.get(url)
+    assert detail.headers["etag"] == version and detail.json()["status"] == "BOOKED"

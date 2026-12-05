@@ -5,15 +5,20 @@
 
 ## 1. Current Phase
 
-**Phase:** Two-sided local development MVP → OWNER calendar
+**Phase:** Two-sided local development MVP → OWNER cancellation and attendance
 
-**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery is a separate development checkpoint.
+**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery was independently reviewed and merged through PR #10 (merge commit `3ce7a2599b3b501806175c4faaa55d3369529889`). OWNER cancellation and attendance are under local verification.
 
-**Main regression baseline:** **653 Python tests passed** with the merged server code.
+**Main regression baseline:** **663 Python tests passed** for merged OWNER create recovery.
 
-**Next steps:** Independently review OWNER create recovery against ADR-050 and the product requirements. After explicit approval, revisit cancellation and attendance. Do not merge, deploy, or start the next milestone without explicit approval.
+**Next steps:** Independently review OWNER cancellation and attendance against ADR-051 and the product requirements after opening an approved draft. Do not merge, deploy, or start the next milestone without explicit approval.
 
 **STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
+
+### OWNER cancellation and attendance checkpoint
+
+- OWNER can cancel before start, mark arrived from start, or mark no-show from five minutes after start. Each change requires confirmation and is final in this version. Cancelled appointments remain in history and free the slot.
+- The server checks the time, status and revision in the same tenant-scoped transaction. The browser previews available actions and reloads after stale or uncertain results. No customer self-cancellation, notifications, waitlist automation or deployment. See ADR-051.
 
 ### OWNER booking reliability checkpoint
 

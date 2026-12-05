@@ -699,6 +699,16 @@ Validate the exact interval using booked duration, active compatible destination
 
 ---
 
+## ADR-051 — Conditional OWNER cancellation and attendance
+
+**Decision:** The approved first version permits OWNER-only transitions from BOOKED: CANCELLED strictly before the stored start, COMPLETED at or after start, and NO_SHOW at or after start plus five business-local minutes. A final status cannot be changed or reversed in this version. The local scheduling clock contract continues to apply; production timezone hardening is out of scope.
+
+- `PATCH /api/v1/owner/appointments/{id}/status` accepts exactly one final status. Use existing fresh OWNER session, CSRF, origin and tenant checks and require one strong If-Match. Check the exact version and time under the write lock. Advance the existing monotonic revision and prepare the updated response before commit.
+- Cancel without deleting; set the existing UTC cancellation timestamp and retain original staff, time, customer, notes and booked item snapshots. Existing availability excludes CANCELLED, so the slot can be used again subject to ordinary availability rules. No schema changes.
+- The Web previews actions against the business clock, asks explicitly before writing, and reloads authoritative detail after a stale or uncertain response; no automatic retry. Customer self-service, notifications, waitlist automation, and reopening final states are out of scope.
+
+---
+
 ## Architecture Principle — Complexity-Driven Structure
 
 The project does not introduce classes, files, abstractions, interfaces, or design patterns merely for stylistic or "professional-looking" structure.
