@@ -296,7 +296,7 @@ function App() {
         {booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
           onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
           onBookingGuard={active => { bookingGuard.current = active ? session.csrf_token : null; }}/>
-          : page === 'appointments' ? <CustomerAppointments slug={slug} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {
+          : page === 'appointments' ? <CustomerAppointments slug={slug} csrfToken={session.csrf_token} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {
             bookingGuard.current = null;
             navigate('book');
           } : undefined}/>
@@ -311,7 +311,7 @@ function App() {
               }}/>
           : page === 'owner/calendar' ?
             <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
-              onSessionLost={loseSession}/>
+              csrf={session.csrf_token} onSessionLost={loseSession}/>
           : ownerScope && (page === 'owner/book' || page === 'owner/book/customer') ?
             <OwnerBooking key={ownerRouteRevision} slug={slug} initialDay={ownerDay} csrf={session.csrf_token} onSessionLost={loseSession}
               onBegin={() => {

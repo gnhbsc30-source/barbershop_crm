@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import sqlite3
+import re
 import json
 
 from fastapi import Depends, Request
@@ -23,6 +24,15 @@ def query_keys(request: Request, allowed=(), repeated=()):
     if any(key not in allowed or (key not in repeated and len(request.query_params.getlist(key)) != 1)
            for key in request.query_params):
         raise AuthHTTPError(422, "INVALID_REQUEST")
+
+
+def appointment_if_match(request):
+    tokens = request.headers.getlist("if-match")
+    if not tokens:
+        raise AuthHTTPError(428, "IF_MATCH_REQUIRED")
+    if len(tokens) != 1 or re.fullmatch(r'"[a-f0-9]{64}"', tokens[0]) is None:
+        raise AuthHTTPError(422, "INVALID_IF_MATCH")
+    return tokens[0]
 
 
 def positive_query(value: str) -> int:
@@ -110,9 +120,11 @@ def execute_booking(request, context, operation, scheduling=False, response_mode
             raise AuthHTTPError(401, "UNAUTHENTICATED", clear_cookie=True) from None
         if code in ("STAFF_NOT_FOUND", "STAFF_INACTIVE", "SERVICE_NOT_FOUND", "ALTERNATIVE_OPTION_NOT_FOUND", "APPOINTMENT_NOT_FOUND"):
             status = 404
+        elif code == "APPOINTMENT_VERSION_MISMATCH":
+            status = 412
         elif code == "ALTERNATIVE_SEARCH_EXPIRED":
             status = 410
-        elif code in ("APPOINTMENT_UNAVAILABLE", "SELECTED_ALTERNATIVE_NO_LONGER_AVAILABLE", "ALTERNATIVE_SELECTION_IN_PROGRESS", "BOOKING_QUOTE_CHANGED"):
+        elif code in ("APPOINTMENT_UNAVAILABLE", "SELECTED_ALTERNATIVE_NO_LONGER_AVAILABLE", "ALTERNATIVE_SELECTION_IN_PROGRESS", "BOOKING_QUOTE_CHANGED", "CUSTOMER_CANCELLATION_CLOSED", "APPOINTMENT_STATUS_FINAL"):
             status = 409
         else:
             status = 422

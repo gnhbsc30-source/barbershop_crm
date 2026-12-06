@@ -186,8 +186,31 @@ class AppointmentView(QuoteView):
     notes: str | None
 
 
+class CustomerCancellationRequest(StrictModel):
+    confirm: Literal[True]
+
+    @field_validator("confirm", mode="before")
+    @classmethod
+    def explicit_confirmation(cls, value):
+        if value is not True:
+            raise ValueError("CONFIRMATION_REQUIRED")
+        return value
+
+
+class CancellationPreview(StrictModel):
+    state: Literal["available", "contact", "unavailable"]
+    version: str | None
+
+
+class HistoryAppointment(AppointmentView):
+    cancellation: CancellationPreview
+
+
 class HistoryResponse(StrictModel):
-    appointments: list[AppointmentView]
+    appointments: list[HistoryAppointment]
+    cancellation_cutoff_hours: int
+    cancellation_enabled: bool
+    business_contact_phone: str | None
     next_before_id: PositiveID | None
     has_more: bool
 

@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useCallback, useState} from 'react';
 import {ApiError} from './api';
 import {catalogPath, ownerRequest} from './owner-api';
 import type {Appointment, CalendarPage, Options} from './owner-api';
@@ -7,15 +7,20 @@ import {OwnerError, ownerError, statuses, useOwnerAction, useOwnerRead} from './
 import {resourceId} from './transport';
 import type {ResourceId} from './transport';
 import {OwnerLink} from './owner-navigation';
+import {OwnerCancellation} from './owner-cancellation';
 
 type Props = {
-  slug: string; base: string; navigate: (target: string) => void; initialDay: string; today: string; onSessionLost: () => void;
+  slug: string; base: string; navigate: (target: string) => void; initialDay: string; today: string; csrf: string; onSessionLost: () => void;
 };
 
-export function OwnerCalendar({slug, base, navigate, initialDay, today, onSessionLost}: Props) {
+export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, onSessionLost}: Props) {
   const [date, setDate] = useState(initialDay);
   const [range, setRange] = useState(1);
   const [staff, setStaff] = useState<ResourceId>();
+  const [cancelled, setCancelled] = useState<ReadonlySet<ResourceId>>(() => new Set());
+  const rememberCancellations = useCallback((ids: ResourceId[]) => {
+    setCancelled(previous => ids.every(id => previous.has(id)) ? previous : new Set([...previous, ...ids]));
+  }, []);
   const next = validDay(date) ? shiftDay(date, range) : '';
   const options = useOwnerRead<Options>(slug, catalogPath(), onSessionLost);
   return <section className="owner-panel" aria-labelledby="owner-calendar-title">
@@ -24,6 +29,8 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, onSessio
       <OwnerLink className="owner-link-button" base={base} target={'owner/book?date=' + (validDay(date) ? date : initialDay)}
         navigate={navigate}>קביעת תור חדש</OwnerLink>
     </header>
+    <OwnerCancellation slug={slug} base={base} navigate={navigate} csrf={csrf} onSessionLost={onSessionLost}
+      onNotices={rememberCancellations}/>
     <div className="owner-controls">
       <label>תאריך ביומן<input type="date" value={date} onChange={event => setDate(event.target.value)}/></label>
       <label>טווח תצוגה<select value={range} onChange={event => setRange(Number(event.target.value))}><option value={1}>יום</option><option value={7}>שבעה ימים</option></select></label>
@@ -40,14 +47,14 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, onSessio
     {options.error !== undefined && <OwnerError message="לא ניתן לטעון את רשימת אנשי הצוות. אפשר להציג את היומן ללא סינון." retry={options.reload}/>}
     {validDay(next) ?
       <CalendarResults key={[date, next, staff].join('|')} slug={slug} base={base} navigate={navigate} date={date}
-        end={next} staff={staff} onSessionLost={onSessionLost}/>
+        end={next} staff={staff} cancelled={cancelled} onSessionLost={onSessionLost}/>
       : <p role="status">בחרו תאריך תקין להצגת התורים.</p>}
   </section>;
 }
 
-function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}: {
+function CalendarResults({slug, base, navigate, date, end, staff, cancelled, onSessionLost}: {
   slug: string; base: string; navigate: (target: string) => void; date: string; end: string; staff?: ResourceId;
-  onSessionLost: () => void;
+  cancelled: ReadonlySet<ResourceId>; onSessionLost: () => void;
 }) {
   const query = new URLSearchParams({from_date: date, to_date_exclusive: end, limit: '50'});
   if (staff) query.set('staff_id', staff);
@@ -99,7 +106,8 @@ function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}
               <p><bdi>{item.staff_name}</bdi> · {item.items.map(service => <bdi key={service.service_id}>{service.service_name} </bdi>)}</p>
               {groups.size === 1 && end !== shiftDay(date, 1) && <p>{labelDay(day)}</p>}
             </div>
-            <span className="owner-state">{statuses[item.status]}</span>
+            {/* Notices describe final, committed cancellations, including for cached pages. */}
+            <span className="owner-state">{statuses[cancelled.has(item.appointment_id) ? 'CANCELLED' : item.status]}</span>
           </li>)}</ul>
         </section>)}
         <div className="owner-actions">

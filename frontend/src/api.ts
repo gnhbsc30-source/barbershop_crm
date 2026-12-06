@@ -38,9 +38,9 @@ export function customerApi<T>(slug: string, path: string, signal: AbortSignal):
   return api<T>('/customer' + path, {signal, headers: {'X-Barbershop-Slug': slug}});
 }
 
-export function customerPost<T>(slug: string, path: string, csrfToken: string, payload: unknown, signal: AbortSignal): Promise<T> {
+export function customerPost<T>(slug: string, path: string, csrfToken: string, payload: unknown, signal: AbortSignal, version?: string): Promise<T> {
   return api<T>('/customer' + path, {
     method: 'POST', signal, body: encodeJson(payload),
-    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'X-Barbershop-Slug': slug},
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'X-Barbershop-Slug': slug, ...(version ? {'If-Match': version} : {})},
   });
 }

@@ -3,15 +3,16 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import re
 
 from app.db import repositories
 from app.db.database import ensure_owner_booking_attempts, read_snapshot, transaction
 from app.exceptions.customer import CustomerAlreadyExistsError
+from app.services.appointment_revision import appointment_etag, next_revision, parse_revision
 from app.services.appointments import AppointmentBookingError, AppointmentService, ResolvedAppointmentItem
 from app.services.availability import AvailabilityEngine
 from app.services.booking_confirmation import BookingConfigurationError
 from app.services.customer_booking import item_summary
+from app.services.customer_cancellation import cancellation_policy
 from app.services.customers import create_customer
 
 
@@ -20,19 +21,6 @@ class OwnerAppointmentError(AppointmentBookingError):
 
 
 NO_SHOW_GRACE = timedelta(minutes=5)
-
-
-def next_revision(revision, utc_now):
-    try:
-        return max(utc_now, revision + timedelta(microseconds=1)).isoformat(sep=" ", timespec="microseconds")
-    except OverflowError:
-        raise BookingConfigurationError() from None
-
-
-def appointment_etag(business_id, revision, detail):
-    encoded = json.dumps([business_id, revision, detail], sort_keys=True, ensure_ascii=True,
-                         separators=(",", ":"), allow_nan=False).encode()
-    return '"' + hashlib.sha256(encoded).hexdigest() + '"'
 
 
 class OwnerAppointments:
@@ -239,6 +227,16 @@ class OwnerAppointments:
                 revision=next_revision(revision, utc_now))
             return prepare_response(*self._detail(appointment_id))
 
+    def cancellation_panel(self):
+        with read_snapshot(self.connection):
+            policy = cancellation_policy(self.connection, self.business_id)
+            return {"cutoff_hours": policy.hours, "enabled": policy.enabled,
+                    "notices": repositories.list_customer_cancellations(self.connection, self.business_id, limit=20)}
+
+    def set_cancellation_cutoff(self, hours):
+        with transaction(self.connection):
+            repositories.update_cancellation_cutoff(self.connection, self.business_id, hours)
+
     def _validate_destination(self, staff_id, items):
         staff = repositories.get_staff(self.connection, self.business_id, staff_id)
         if not staff or not staff["is_active"]:
@@ -257,13 +255,3 @@ class OwnerAppointments:
             grouped[item["appointment_id"]].append(ResolvedAppointmentItem(
                 item["service_id"], item["service_name"], item["duration_minutes"], item["price"]))
         return [{**row, **item_summary(grouped[row["appointment_id"]])} for row in rows]
-
-
-def parse_revision(value):
-    try:
-        revision = datetime.fromisoformat(value)
-    except (ValueError, TypeError):
-        raise BookingConfigurationError() from None
-    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?", value) is None:
-        raise BookingConfigurationError()
-    return revision
