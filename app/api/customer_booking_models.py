@@ -59,6 +59,18 @@ class Confirmation(StrictModel):
         )
 
 
+def local_datetime(value):
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?", value) is None:
+        raise ValueError("INVALID_DATETIME")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("INVALID_DATETIME") from None
+    if parsed.tzinfo is not None:
+        raise ValueError("INVALID_DATETIME")
+    return value
+
+
 class SlotRequest(StrictModel):
     service_ids: Services
     start_datetime: str
@@ -73,15 +85,7 @@ class SlotRequest(StrictModel):
     @field_validator("start_datetime")
     @classmethod
     def local_datetime(cls, value):
-        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?", value) is None:
-            raise ValueError("INVALID_DATETIME")
-        try:
-            parsed = datetime.fromisoformat(value)
-        except ValueError:
-            raise ValueError("INVALID_DATETIME") from None
-        if parsed.tzinfo is not None:
-            raise ValueError("INVALID_DATETIME")
-        return value
+        return local_datetime(value)
 
 
 class SearchRequest(SlotRequest):
@@ -197,13 +201,32 @@ class CustomerCancellationRequest(StrictModel):
         return value
 
 
-class CancellationPreview(StrictModel):
+class CustomerRescheduleRequest(CustomerCancellationRequest):
+    start_datetime: str
+
+    @field_validator("start_datetime")
+    @classmethod
+    def valid_start(cls, value):
+        return local_datetime(value)
+
+
+class RescheduleSlot(StrictModel):
+    start_datetime: str
+    end_datetime: str
+
+
+class RescheduleSlots(StrictModel):
+    slots: list[RescheduleSlot]
+
+
+class AppointmentActionPreview(StrictModel):
     state: Literal["available", "contact", "unavailable"]
     version: str | None
 
 
 class HistoryAppointment(AppointmentView):
-    cancellation: CancellationPreview
+    cancellation: AppointmentActionPreview
+    rescheduling: AppointmentActionPreview
 
 
 class HistoryResponse(StrictModel):

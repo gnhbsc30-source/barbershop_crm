@@ -136,6 +136,16 @@ class CancellationNotice(StrictModel):
     cancelled_at: str
 
 
+class RescheduleNotice(StrictModel):
+    notice_id: PositiveID
+    appointment_id: PositiveID
+    staff_id: PositiveID
+    previous_start: str
+    previous_end: str
+    new_start: str
+    new_end: str
+
+
 class OwnerCancellationSettings(StrictModel):
     cutoff_hours: Annotated[int, Field(ge=0, le=MAX_CUTOFF_HOURS)]
 
@@ -143,3 +153,4 @@ class OwnerCancellationSettings(StrictModel):
 class OwnerCancellationPanel(OwnerCancellationSettings):
     enabled: bool
     notices: list[CancellationNotice]
+    reschedule_notices: list[RescheduleNotice]

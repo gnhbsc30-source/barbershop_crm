@@ -15,6 +15,9 @@ OWNER_BOOKING_ATTEMPTS_SQL = SCHEMA_PATH.with_name("owner_booking_attempts.sql")
 CUSTOMER_CANCELLATIONS_SQL = SCHEMA_PATH.with_name("customer_cancellations.sql").read_text(encoding="utf-8")
 
 
+CUSTOMER_RESCHEDULES_SQL = SCHEMA_PATH.with_name("customer_reschedules.sql").read_text(encoding="utf-8")
+
+
 def get_connection() -> sqlite3.Connection:
     """Create and configure a SQLite database connection."""
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -108,3 +111,8 @@ def ensure_customer_cancellations(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_customer_cancellations_recent "
         "ON customer_cancellations (business_id, cancelled_at DESC, appointment_id DESC)"
     )
+
+
+def ensure_customer_reschedules(connection: sqlite3.Connection) -> None:
+    """Adopt the optional outbox within the authenticated write transaction."""
+    connection.execute(CUSTOMER_RESCHEDULES_SQL)

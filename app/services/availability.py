@@ -653,13 +653,14 @@ class AvailabilityEngine:
         target_date: date,
         *,
         row_budget: int | None = None,
+        exclude_appointment_id: int | None = None,
     ) -> list[tuple[datetime, datetime]]:
         """Return the existing deterministic free windows for one staff day."""
         return self._build_staff_availability_windows(
             business_id=business_id,
             staff_id=staff_id,
             target_date=target_date,
-            row_budget=row_budget,
+            row_budget=row_budget, exclude_appointment_id=exclude_appointment_id,
         )
 
     def _build_staff_availability_windows(
@@ -669,6 +670,7 @@ class AvailabilityEngine:
         target_date: date,
         *,
         row_budget: int | None = None,
+        exclude_appointment_id: int | None = None,
     ) -> list[tuple[datetime, datetime]]:
         """
         Build the real free windows for a staff member on a day.
@@ -740,11 +742,11 @@ class AvailabilityEngine:
         # Breaks
         # --------------------------------------------------------------
 
-        def read_blockers(reader, *args):
+        def read_blockers(reader, *args, **kwargs):
             nonlocal row_budget
             if row_budget is None:
-                return reader(*args)
-            rows = reader(*args, row_limit=row_budget + 1)
+                return reader(*args, **kwargs)
+            rows = reader(*args, row_limit=row_budget + 1, **kwargs)
             row_budget -= len(rows)
             if row_budget < 0:
                 raise ScheduleBudgetExceeded()
@@ -801,6 +803,7 @@ class AvailabilityEngine:
             staff_id,
             real_start.isoformat(),
             real_end.isoformat(),
+            exclude_appointment_id=exclude_appointment_id,
         )
 
         for appointment in appointments:

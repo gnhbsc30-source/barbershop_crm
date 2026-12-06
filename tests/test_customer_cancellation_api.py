@@ -81,7 +81,7 @@ def test_cutoff_is_owner_configured_and_tenant_scoped(client, customer, http_dat
     execute(path, "INSERT INTO businesses (id,business_name) VALUES (2,'Other')")
     execute(path, "INSERT INTO business_settings(business_id,cancellation_cutoff_hours) VALUES (2, 9)")
     owner = headers_for(client, http_data, "OWNER")
-    assert client.get(PANEL).json() == {"cutoff_hours": 4, "enabled": True, "notices": []}
+    assert client.get(PANEL).json() == {"cutoff_hours": 4, "enabled": True, "notices": [], "reschedule_notices": []}
     for bad in (-1, 2161, True, "5", 4.5):
         assert client.patch(PANEL, headers=owner, json={"cutoff_hours": bad}).status_code == 422
     assert client.patch(PANEL, headers={"Origin": DEVELOPMENT_ORIGIN}, json={"cutoff_hours": 5}).status_code == 403

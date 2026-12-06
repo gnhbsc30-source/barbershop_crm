@@ -34,8 +34,8 @@ export async function apiResponse<T>(path: string, init?: RequestInit): Promise<
   return {value: decodeJson(await response.text()) as T, headers: response.headers};
 }
 
-export function customerApi<T>(slug: string, path: string, signal: AbortSignal): Promise<T> {
-  return api<T>('/customer' + path, {signal, headers: {'X-Barbershop-Slug': slug}});
+export function customerApi<T>(slug: string, path: string, signal: AbortSignal, version?: string): Promise<T> {
+  return api<T>('/customer' + path, {signal, headers: {'X-Barbershop-Slug': slug, ...(version ? {'If-Match': version} : {})}});
 }
 
 export function customerPost<T>(slug: string, path: string, csrfToken: string, payload: unknown, signal: AbortSignal, version?: string): Promise<T> {
