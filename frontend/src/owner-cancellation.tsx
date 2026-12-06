@@ -6,7 +6,7 @@ import {labelDay, timeOf} from './owner-date';
 import {OwnerLink} from './owner-navigation';
 import type {ResourceId} from './transport';
 
-export type RescheduleNotice = {
+type RescheduleNotice = {
   notice_id: ResourceId; appointment_id: ResourceId; staff_id: ResourceId;
   previous_start: string; previous_end: string; new_start: string; new_end: string;
 };
@@ -22,10 +22,8 @@ const messages: Record<Outcome, string> = {
   different: 'הערך שהוזן לא בתוקף. סף הביטול השמור מוצג למעלה.',
 };
 
-export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, onNotices, onMoves}: {
+export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
   slug: string; base: string; navigate: (target: string) => void; csrf: string; onSessionLost: () => void;
-  onNotices: (ids: ResourceId[]) => void;
-  onMoves: (notices: RescheduleNotice[]) => void;
 }) {
   const [panel, setPanel] = useState<Panel>();
   const [value, setValue] = useState<string>();
@@ -49,8 +47,6 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, on
         if (!controller.signal.aborted) {
           setPanel(value);
           setLoadError(false);
-          onNotices(value.notices.map(notice => notice.appointment_id));
-          onMoves(value.reschedule_notices);
           // A read started for an earlier write cannot resolve a newer one.
           const verification = refreshRequest.verification;
           if (verification) {
@@ -73,7 +69,7 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, on
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [slug, onSessionLost, onNotices, onMoves, refreshRequest]);
+  }, [slug, onSessionLost, refreshRequest]);
 
   function save() {
     if (!canSave) return;

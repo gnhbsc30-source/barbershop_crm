@@ -19,7 +19,7 @@
 
 - In “התורים שלי”, move an existing BOOKED appointment to another day/time with the same staff, ordered services, duration and price. Use the same per-business cutoff value as cancellation (default four hours, inclusive while still before start). The separate cancellation enable flag does not toggle moving a booking. Below the cutoff, direct the customer to the business.
 - List slots for the saved duration and staff. Recheck original version, timing, availability and booking policy at confirmation. Update the existing row and write one owner notice with both times in the same transaction. If the destination is occupied, no change is written; if confirmation is lost, refresh history and do not automatically resend.
-- The owner calendar reads notices through the existing poll and reloads affected date/staff results, preserving the selected filters. A reordered result starts pagination again at page one. No cross-staff moves, repricing, WhatsApp, push, waitlist or production deployment.
+- The owner notice panel shows recent events. Calendar rows refresh independently from the appointment endpoint, retaining the current date/staff filters and already loaded page depth while mounted, even if older notices have left the panel. No cross-staff moves, repricing, WhatsApp, push, waitlist or production deployment.
 
 ### CUSTOMER self-cancellation checkpoint
 

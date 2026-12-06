@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from os import environ
 from urllib.parse import urlsplit
 
+import pytest
+
 from app.core import booking_clock
 from app.core.auth_sessions import InMemorySessionStore
 from app.core.local_security import DEVELOPMENT_ORIGIN
@@ -395,6 +397,7 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
 
             expect(agenda_state(2)).to_have_text("בוטל")
             expect(agenda_state(1)).to_have_text("נקבע")
+            expect(owner.locator(".owner-agenda li")).to_have_count(2)
             owner.get_by_text("מדיניות ביטול ללקוחות", exact=True).click()
             cutoff = owner.get_by_label("כמה שעות מראש אפשר לבטל?")
             expect(cutoff).to_have_value("4")
@@ -557,7 +560,8 @@ def test_customer_reschedule_conflict_and_lost_response_refresh_both_views(two_b
             chromium.close()
 
 
-def test_rescheduling_an_overnight_row_invalidates_its_end_day_preserving_focus(two_businesses, monkeypatch):
+@pytest.mark.parametrize("burst", [None, "move", "cancel"], ids=["overnight", "move-overflow", "cancel-overflow"])
+def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses, monkeypatch, burst):
     from contextlib import closing
     from playwright.sync_api import expect, sync_playwright
     from app.db import database, repositories
@@ -617,21 +621,67 @@ def test_rescheduling_an_overnight_row_invalidates_its_end_day_preserving_focus(
             outside.focus()
             expect(outside).to_be_focused()
 
+            if burst:
+                # Simulate a second tab being hidden while the appointment changes.
+                other_owner_tab.evaluate("""() => {
+                    Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
             customer = signed_in("CUSTOMER", "appointments")
-            customer.get_by_role("button", name="שינוי תור", exact=True).click()
-            customer.get_by_label("תאריך חדש").fill("2027-01-07")
-            customer.get_by_label("שעה חדשה").select_option("2027-01-07T14:00:00")
-            customer.get_by_role("button", name="לבדיקת המועד החדש").click()
-            customer.get_by_role("button", name="אישור שינוי תור").click()
-            expect(customer.get_by_text("מועד התור שונה.", exact=False)).to_be_visible()
+            if burst == "cancel":
+                customer.get_by_role("button", name="ביטול תור", exact=True).click()
+                customer.get_by_role("button", name="אישור ביטול תור").click()
+                expect(customer.get_by_text("התור בוטל.", exact=False)).to_be_visible()
+            else:
+                customer.get_by_role("button", name="שינוי תור", exact=True).click()
+                customer.get_by_label("תאריך חדש").fill("2027-01-07")
+                customer.get_by_label("שעה חדשה").select_option("2027-01-07T14:00:00")
+                customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+                customer.get_by_role("button", name="אישור שינוי תור").click()
+                expect(customer.get_by_text("מועד התור שונה.", exact=False)).to_be_visible()
 
+            if burst:
+                # The only notice relevant to the selected view falls out of
+                # the bounded list. The appointments still exist in SQLite.
+                with closing(database.open_development_database(path)) as db, database.transaction(db):
+                    for day in range(12, 32):
+                        when = f"2027-01-{day:02}T14:00:00"
+                        end = f"2027-01-{day:02}T14:45:00"
+                        other = repositories.create_appointment(db, 1, 1, 1, when, end,
+                            status="CANCELLED" if burst == "cancel" else "BOOKED",
+                            items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+                        if burst == "cancel":
+                            repositories.record_customer_cancellation(db, 1, other, f"2099-01-{day:02} 00:00:00")
+                        else:
+                            repositories.record_customer_reschedule(db, 1, other, 1,
+                                previous_start=f"2027-01-{day:02}T11:00:00", previous_end=f"2027-01-{day:02}T11:45:00",
+                                new_start=when, new_end=end)
+                other_owner_tab.clock.run_for(30_010)
+                expect(other_owner_tab.locator(row_link)).to_be_visible()
+                expect(other_owner_tab.locator('.owner-agenda .owner-state')).to_have_text("נקבע")
+                other_owner_tab.evaluate("""() => {
+                    delete document.visibilityState;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+
+            owner.clock.run_for(30_010)
+            if not burst:
+                other_owner_tab.clock.run_for(30_010)
             for page in (owner, other_owner_tab):
-                page.clock.run_for(30_010)
-                expect(page.get_by_role("link", name="פרטי התור ששונה")).to_have_count(1)
-                expect(page.locator(row_link)).to_have_count(0)
-                expect(page.get_by_text("אין תורים בטווח שנבחר.")).to_be_visible()
+                name = "פרטי התור שבוטל" if burst == "cancel" else "פרטי התור ששונה"
+                expect(page.get_by_role("link", name=name)).to_have_count(20 if burst else 1)
+                if burst == "cancel":
+                    expect(page.locator(".owner-agenda .owner-state")).to_have_text("בוטל")
+                else:
+                    expect(page.locator(row_link)).to_have_count(0)
+                    expect(page.get_by_text("אין תורים בטווח שנבחר.")).to_be_visible()
                 expect(page.get_by_label("סינון צוות")).to_have_value("1")
-            expect(owner.get_by_role("heading", name="יום רביעי, 6 בינואר 2027")).to_be_focused()
-            expect(outside).to_be_focused()
+                expect(page.get_by_label("תאריך ביומן")).to_have_value("2027-01-06")
+            if burst == "cancel":
+                expect(owner.locator(row_link)).to_be_focused()
+            else:
+                expect(owner.get_by_role("heading", name="יום רביעי, 6 בינואר 2027")).to_be_focused()
+            if not burst:
+                expect(outside).to_be_focused()
         finally:
             chromium.close()
