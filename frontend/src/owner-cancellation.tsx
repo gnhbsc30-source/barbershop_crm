@@ -9,17 +9,30 @@ import type {ResourceId} from './transport';
 type Panel = {cutoff_hours: number; enabled: boolean; notices: {
   appointment_id: ResourceId; start_datetime: string; cancelled_at: string;
 }[]};
+type Verification = {cutoff: number; acknowledged: boolean};
+type Outcome = 'saved' | 'verified' | 'different';
 const path = '/customer-cancellations';
+const messages: Record<Outcome, string> = {
+  saved: 'מדיניות הביטול נשמרה.',
+  verified: 'השרת אישר שסף הביטול תואם לערך שהוזן.',
+  different: 'הערך שהוזן לא בתוקף. סף הביטול השמור מוצג למעלה.',
+};
 
-export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
+export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, onNotices}: {
   slug: string; base: string; navigate: (target: string) => void; csrf: string; onSessionLost: () => void;
+  onNotices: (ids: ResourceId[]) => void;
 }) {
   const [panel, setPanel] = useState<Panel>();
   const [value, setValue] = useState<string>();
   const [loadError, setLoadError] = useState(false);
-  const [feedback, setFeedback] = useState<{message: string; error: boolean}>();
-  const [revision, setRevision] = useState(0);
+  const [feedback, setFeedback] = useState<Outcome | Verification>();
+  const [refreshRequest, setRefreshRequest] = useState<{verification?: Verification}>({});
+  const pending = typeof feedback === 'object' ? feedback : undefined;
+  const policyKnown = !loadError && !pending;
+  const draft = feedback === 'saved' || feedback === 'verified' ? undefined : value;
   const {act, busy} = useOwnerAction();
+  const canSave = !busy && policyKnown && panel !== undefined && draft !== undefined &&
+    /^\d{1,4}$/.test(draft) && Number(draft) <= 2160 && Number(draft) !== panel.cutoff_hours;
 
   useEffect(() => {
     let active: AbortController | undefined;
@@ -31,6 +44,14 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
         if (!controller.signal.aborted) {
           setPanel(value);
           setLoadError(false);
+          onNotices(value.notices.map(notice => notice.appointment_id));
+          // A read started for an earlier write cannot resolve a newer one.
+          const verification = refreshRequest.verification;
+          if (verification) {
+            const outcome = value.cutoff_hours !== verification.cutoff ? 'different'
+              : verification.acknowledged ? 'saved' : 'verified';
+            setFeedback(current => current === verification ? outcome : current);
+          }
         }
       }, failure => {
         if (controller.signal.aborted) return;
@@ -46,28 +67,28 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [slug, onSessionLost, revision]);
+  }, [slug, onSessionLost, onNotices, refreshRequest]);
 
   function save() {
-    if (!panel || value === undefined || !/^\d{1,4}$/.test(value) || Number(value) > 2160 ||
-        Number(value) === panel.cutoff_hours) return;
+    if (!canSave) return;
+    const cutoff = Number(draft);
     void act(async signal => {
       setFeedback(undefined);
+      let acknowledged = false;
       try {
-        await ownerRequest<void>(slug, path, signal, {method: 'PATCH', csrf, payload: {cutoff_hours: Number(value)}});
-        if (signal.aborted) return;
-        setPanel(current => current && {...current, cutoff_hours: Number(value)});
-        setValue(undefined);
-        setRevision(current => current + 1);
-        setFeedback({message: 'מדיניות הביטול נשמרה.', error: false});
+        await ownerRequest<void>(slug, path, signal, {method: 'PATCH', csrf, payload: {cutoff_hours: cutoff}});
+        acknowledged = true;
       } catch (failure) {
         if (signal.aborted) return;
-        if (failure instanceof ApiError && (failure.status === 401 || failure.message === 'CSRF_FAILED')) onSessionLost();
-        else {
-          setRevision(current => current + 1);
-          setFeedback({message: 'לא התקבל אישור לשמירה. בדקו את ההגדרה לפני ניסיון נוסף.', error: true});
+        if (failure instanceof ApiError && (failure.status === 401 || failure.message === 'CSRF_FAILED')) {
+          onSessionLost();
+          return;
         }
       }
+      if (signal.aborted) return;
+      const verification = {cutoff, acknowledged};
+      setFeedback(verification);
+      setRefreshRequest({verification});
     });
   }
 
@@ -81,18 +102,28 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
         <OwnerLink base={base} target={'owner/appointments/' + notice.appointment_id + '?date=' + day} navigate={navigate}>פרטי התור שבוטל</OwnerLink>
       </li>;
     })}</ul> : <p>אין ביטולים מצד לקוחות.</p>)}
-    <button type="button" disabled={busy} onClick={() => setRevision(current => current + 1)}>רענון התראות</button>
+    <button type="button" disabled={busy} onClick={() => setRefreshRequest(current => ({...current}))}>רענון התראות</button>
     {panel && <details>
       <summary>מדיניות ביטול ללקוחות</summary>
-      {!panel.enabled && <p>ביטול עצמי כבוי למספרה זו.</p>}
+      <p role="status">{busy ? 'שומרים את מדיניות הביטול…'
+        : policyKnown ? `סף הביטול השמור: ${panel.cutoff_hours} שעות.`
+        : 'לא ניתן לאמת כרגע את סף הביטול השמור.'}</p>
+      {policyKnown && !panel.enabled && <p>ביטול עצמי כבוי למספרה זו.</p>}
       <form onSubmit={event => { event.preventDefault(); save(); }}>
         <label className="owner-stack-label">כמה שעות מראש אפשר לבטל?
-          <input type="number" min="0" max="2160" step="1" required value={value ?? panel.cutoff_hours}
-            disabled={busy} onChange={event => setValue(event.target.value)}/>
+          <input type="number" min="0" max="2160" step="1" required value={draft ?? panel.cutoff_hours}
+            disabled={busy || Boolean(pending)} onChange={event => {
+              setValue(event.target.value);
+              setFeedback(undefined);
+            }}/>
         </label>
         <p>לדוגמה, 4 שעות מאפשרות לבטל עד ארבע שעות לפני התור, כולל בדיוק בגבול.</p>
-        <button disabled={busy || value === undefined || Number(value) === panel.cutoff_hours}>שמירת מדיניות ביטול</button>
-        {feedback && <p role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
+        <button disabled={!canSave}>שמירת מדיניות ביטול</button>
+        {pending && <p role="status">
+          {pending.acknowledged ? 'השמירה אושרה.' : 'לא התקבל אישור לשמירה.'}{' '}
+          {loadError ? 'רעננו התראות כדי לבדוק את הסף לפני ניסיון נוסף.' : 'בודקים מהו הסף השמור.'}
+        </p>}
+        {typeof feedback === 'string' && <p role={feedback === 'different' ? 'alert' : 'status'}>{messages[feedback]}</p>}
       </form>
     </details>}
   </section>;

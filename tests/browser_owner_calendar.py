@@ -311,6 +311,8 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
     monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
     writes = []
     lost = False
+    settings_loss = None
+    settings_read_fails = False
     with browser() as client, sync_playwright() as playwright:
         app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
         execute(path, "UPDATE businesses SET phone='03-555-0100' WHERE id=1")
@@ -328,7 +330,18 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
                     route.abort()
                     return
                 target = url.path + (f"?{url.query}" if url.query else "")
+                # Use real cursor pagination with one seeded appointment per page.
+                if url.path == "/api/v1/owner/appointments" and request.method == "GET":
+                    target = target.replace("limit=50", "limit=1")
+                if (settings_read_fails and url.path.endswith("/customer-cancellations")
+                        and request.method == "GET"):
+                    route.abort("failed")
+                    return
                 headers = request.all_headers()
+                settings_patch = url.path.endswith("/customer-cancellations") and request.method == "PATCH"
+                if settings_patch and settings_loss == "before":
+                    route.abort("failed")
+                    return
                 response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
                                           follow_redirects=False)
                 client.cookies.clear()
@@ -338,7 +351,7 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
                     if cancellation:
                         assert headers.get("if-match") and request.post_data_json == {"confirm": True}
                     writes.append((request.method, url.path, response.status_code))
-                    if cancellation and lost:
+                    if (cancellation and lost) or (settings_patch and settings_loss == "after"):
                         assert response.status_code == 204
                         route.abort("failed")
                         return
@@ -355,6 +368,8 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
 
             owner = signed_in("OWNER", "owner/calendar")
             expect(owner.get_by_text("אין ביטולים מצד לקוחות.", exact=True)).to_be_visible()
+            owner.get_by_role("button", name="טעינת תורים נוספים").click()
+            expect(owner.locator(".owner-agenda li")).to_have_count(2)
             customer = signed_in("CUSTOMER", "appointments")
             expect(customer.get_by_role("link", name="התקשרו למספרה")).to_have_attribute("href", "tel:035550100")
             cancel = customer.get_by_role("button", name="ביטול תור", exact=True)
@@ -373,9 +388,41 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
             notices = owner.get_by_role("link", name="פרטי התור שבוטל")
             expect(notices).to_have_count(1)
             expect(notices.first).to_have_attribute("href", "/b/first/owner/appointments/2?date=2027-01-04")
+            def agenda_state(appointment_id):
+                return owner.locator(".owner-agenda li").filter(has=owner.locator(
+                    f'a[href="/b/first/owner/appointments/{appointment_id}?date=2027-01-04"]'
+                )).locator(".owner-state")
+
+            expect(agenda_state(2)).to_have_text("בוטל")
+            expect(agenda_state(1)).to_have_text("נקבע")
             owner.get_by_text("מדיניות ביטול ללקוחות", exact=True).click()
             cutoff = owner.get_by_label("כמה שעות מראש אפשר לבטל?")
             expect(cutoff).to_have_value("4")
+            expect(owner.get_by_text("סף הביטול השמור: 4 שעות.")).to_be_visible()
+            settings_loss = "before"
+            settings_read_fails = True
+            cutoff.fill("7")
+            save = owner.get_by_role("button", name="שמירת מדיניות ביטול")
+            save.click()
+            expect(owner.get_by_text("לא ניתן לעדכן את רשימת הביטולים כרגע.")).to_be_visible()
+            expect(owner.get_by_text("לא ניתן לאמת כרגע את סף הביטול השמור.")).to_be_visible()
+            expect(owner.get_by_text("סף הביטול השמור: 4 שעות.")).to_have_count(0)
+            expect(save).to_be_disabled()
+
+            settings_read_fails = False
+            owner.get_by_role("button", name="רענון התראות").click()
+            expect(owner.get_by_role("alert").filter(has_text="הערך שהוזן לא בתוקף")).to_be_visible()
+            expect(owner.get_by_text("סף הביטול השמור: 4 שעות.")).to_be_visible()
+            expect(cutoff).to_have_value("7")
+            assert [row[2] for row in writes] == [204]
+
+            settings_loss = "after"
+            owner.get_by_role("button", name="שמירת מדיניות ביטול").click()
+            expect(owner.get_by_text("השרת אישר שסף הביטול תואם לערך שהוזן.")).to_be_visible()
+            expect(owner.get_by_text("סף הביטול השמור: 7 שעות.")).to_be_visible()
+            assert [row[2] for row in writes] == [204, 204]
+
+            settings_loss = None
             cutoff.fill("2")
             owner.get_by_role("button", name="שמירת מדיניות ביטול").click()
             expect(owner.get_by_text("מדיניות הביטול נשמרה.")).to_be_visible()
@@ -390,7 +437,7 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
             customer.get_by_role("button", name="אישור ביטול תור").click()
             expect(customer.get_by_role("alert").filter(has_text="לא התקבל אישור לביטול")).to_be_visible()
             expect(customer.get_by_role("heading", name="תור: בוטל")).to_have_count(2)
-            assert [row[2] for row in writes] == [204, 204, 204]
+            assert [row[2] for row in writes] == [204, 204, 204, 204]
             owner.get_by_role("button", name="רענון התראות").click()
             expect(notices).to_have_count(2)
             assert customer.evaluate("document.documentElement.scrollWidth === innerWidth")
