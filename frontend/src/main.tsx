@@ -7,6 +7,7 @@ import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
+import type {OwnerCalendarView} from './owner-calendar';
 import {OwnerBooking} from './owner-booking';
 import {OwnerDetail} from './owner-detail';
 import {OwnerLink} from './owner-navigation';
@@ -30,6 +31,9 @@ function App() {
   const [bookingHistoryRevision, setBookingHistoryRevision] = useState(0);
   const [ownerRouteRevision, setOwnerRouteRevision] = useState(0);
   const [ownerSaved, setOwnerSaved] = useState<{token: string; id: string}>();
+  // Store only view preferences through a mandatory session revalidation.
+  // The old protected calendar and all appointment rows still unmount.
+  const ownerCalendarView = useRef<{scope: string; route: number; view: OwnerCalendarView} | undefined>(undefined);
   const ownerAttemptInFlight = useRef<string | undefined>(undefined);
   const slug = decodeURIComponent(window.location.pathname.split('/')[2]);
   const base = '/b/' + encodeURIComponent(slug);
@@ -42,6 +46,7 @@ function App() {
   const bookingGuard = useRef<string | null>(null);
   const needsBookingCheck = !!session && bookingGuard.current === session.csrf_token;
   const loseSession = useCallback(() => {
+    ownerCalendarView.current = undefined;
     ownerAttemptInFlight.current = undefined;
     setLogoutPending(false);
     setTenant(undefined);
@@ -241,6 +246,9 @@ function App() {
   const ownerDay = validDay(ownerRequestedDay) ? ownerRequestedDay : ownerToday;
   const ownerScope = session?.principal.role === 'OWNER' ? ownerAttemptScope(slug, session.principal.subject) : undefined;
   const ownerAttempt = ownerScope && pendingOwnerAttempt(ownerScope);
+  const savedView = ownerCalendarView.current;
+  const initialCalendarView = ownerScope && savedView?.scope === ownerScope && savedView.route === ownerRouteRevision
+    ? savedView.view : undefined;
 
   function navigateOwner(target: string) {
     ownerAttemptInFlight.current = undefined;
@@ -311,7 +319,10 @@ function App() {
               }}/>
           : page === 'owner/calendar' ?
             <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
-              csrf={session.csrf_token} onSessionLost={loseSession}/>
+              csrf={session.csrf_token} onSessionLost={loseSession} initialView={initialCalendarView}
+              onViewChange={view => {
+                if (ownerScope) ownerCalendarView.current = {scope: ownerScope, route: ownerRouteRevision, view};
+              }}/>
           : ownerScope && (page === 'owner/book' || page === 'owner/book/customer') ?
             <OwnerBooking key={ownerRouteRevision} slug={slug} initialDay={ownerDay} csrf={session.csrf_token} onSessionLost={loseSession}
               onBegin={() => {

@@ -2,7 +2,7 @@
 
 from app.core import booking_clock
 from app.db import repositories
-from app.services import customer_cancellation
+from app.services import customer_cancellation, customer_rescheduling
 from app.services.appointments import AppointmentBookingError, AppointmentService, ResolvedAppointmentItem
 from app.db.database import read_snapshot
 from app.services.availability import AvailabilityEngine
@@ -172,6 +172,8 @@ class CustomerBooking:
             now = customer_cancellation.cancellation_now()
             for value in values:
                 value["cancellation"] = customer_cancellation.cancellation_preview(
+                    self.business_id, self.principal.customer_id, value, policy, now, clock_ready=clock_ready)
+                value["rescheduling"] = customer_rescheduling.rescheduling_preview(
                     self.business_id, self.principal.customer_id, value, policy, now, clock_ready=clock_ready)
                 del value["updated_at"]
             return {"appointments": values, "has_more": has_more,

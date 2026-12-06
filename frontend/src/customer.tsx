@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {ApiError, customerApi, customerPost} from './api';
 import {resourceId, slotQuery} from './transport';
 import type {ResourceId} from './transport';
+import {CustomerRescheduling} from './customer-rescheduling';
 
 type Service = {service_id: ResourceId; name: string};
 type Staff = {staff_id: ResourceId; staff_name: string};
@@ -349,7 +350,8 @@ export function Customer({slug, availability, navigate, onSessionLost, csrfToken
 }
 
 const statuses = {BOOKED: 'נקבע', COMPLETED: 'הושלם', CANCELLED: 'בוטל', NO_SHOW: 'לא הגיעו'};
-type HistoryAppointment = Appointment & {cancellation: {state: 'available' | 'contact' | 'unavailable'; version: string | null}};
+type AppointmentAction = {state: 'available' | 'contact' | 'unavailable'; version: string | null};
+type HistoryAppointment = Appointment & {cancellation: AppointmentAction; rescheduling: AppointmentAction};
 type History = {appointments: HistoryAppointment[]; next_before_id: ResourceId | null; has_more: boolean;
   cancellation_cutoff_hours: number; cancellation_enabled: boolean; business_contact_phone: string | null};
 export function CustomerAppointments({slug, csrfToken, onSessionLost, resumeBooking}: IdentityProps & {
@@ -370,6 +372,7 @@ function AppointmentsPage({slug, csrfToken, onSessionLost, before, onPage, resum
   const result = useCustomerRead<History>(slug, '/appointments?limit=20' +
     (before ? '&before_id=' + encodeURIComponent(before) : ''), onSessionLost, revision);
   const [selected, select] = useState<ResourceId>();
+  const [moving, setMoving] = useState<ResourceId>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{message: string; error: boolean}>();
   const active = useRef<AbortController | null>(null);
@@ -432,7 +435,7 @@ function AppointmentsPage({slug, csrfToken, onSessionLost, before, onPage, resum
       {data.appointments.map(item => <article className="booking-summary" key={item.appointment_id}>
         <h3>תור: {statuses[item.status]}</h3><Summary quote={item}/>
         {!resumeBooking && item.cancellation?.state === 'available' && <>
-          <button type="button" disabled={busy || selected !== undefined} onClick={event => {
+          <button type="button" disabled={busy || selected !== undefined || moving !== undefined} onClick={event => {
               returnFocus.current = event.currentTarget;
               select(item.appointment_id);
             }}>ביטול תור</button>
@@ -445,13 +448,33 @@ function AppointmentsPage({slug, csrfToken, onSessionLost, before, onPage, resum
             </div>
           </section>}
         </>}
-        {!resumeBooking && item.cancellation?.state === 'contact' && <p>כדי לבטל את התור, {data.business_contact_phone
+        {!resumeBooking && item.rescheduling?.state === 'available' && item.rescheduling.version && <>
+          <button type="button" disabled={busy || selected !== undefined || moving !== undefined} onClick={event => {
+            returnFocus.current = event.currentTarget;
+            setFeedback(undefined);
+            setMoving(item.appointment_id);
+          }}>שינוי תור</button>
+          {moving === item.appointment_id && <CustomerRescheduling slug={slug} csrfToken={csrfToken} item={item}
+            version={item.rescheduling.version} onSessionLost={onSessionLost} onExit={shouldRefresh => {
+              setMoving(undefined);
+              if (shouldRefresh) refresh();
+              else requestAnimationFrame(() => returnFocus.current?.focus());
+            }} onResult={outcome => {
+              setMoving(undefined);
+              setFeedback(outcome);
+              refresh();
+            }}/>}
+        </>}
+        {!resumeBooking && item.rescheduling?.state === 'contact' && item.cancellation?.state !== 'contact' &&
+          <p>כדי לשנות את התור, {data.business_contact_phone
+            ? <a href={'tel:' + data.business_contact_phone}>התקשרו למספרה</a> : 'פנו למספרה ישירות'}.</p>}
+        {!resumeBooking && item.cancellation?.state === 'contact' && <p>{item.rescheduling?.state === 'contact' ? 'כדי לשנות או לבטל את התור, ' : 'כדי לבטל את התור, '}{data.business_contact_phone
           ? <a href={'tel:' + data.business_contact_phone}>התקשרו למספרה</a>
           : 'פנו למספרה ישירות'}.</p>}
       </article>)}
-      {data.has_more && data.next_before_id && <button type="button" disabled={busy || selected !== undefined}
+      {data.has_more && data.next_before_id && <button type="button" disabled={busy || selected !== undefined || moving !== undefined}
         onClick={() => onPage(data.next_before_id)}>תורים קודמים</button>}
-      {before && <button type="button" disabled={busy || selected !== undefined} onClick={() => onPage(null)}>לתורים האחרונים</button>}
+      {before && <button type="button" disabled={busy || selected !== undefined || moving !== undefined} onClick={() => onPage(null)}>לתורים האחרונים</button>}
       {resumeBooking && <button type="button" onClick={resumeBooking}>בדקתי את התורים, להזמנה חדשה</button>}
     </>}
   </>;

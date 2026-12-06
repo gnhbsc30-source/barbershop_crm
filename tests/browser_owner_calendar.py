@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from os import environ
 from urllib.parse import urlsplit
 
+import pytest
+
 from app.core import booking_clock
 from app.core.auth_sessions import InMemorySessionStore
 from app.core.local_security import DEVELOPMENT_ORIGIN
@@ -395,6 +397,7 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
 
             expect(agenda_state(2)).to_have_text("בוטל")
             expect(agenda_state(1)).to_have_text("נקבע")
+            expect(owner.locator(".owner-agenda li")).to_have_count(2)
             owner.get_by_text("מדיניות ביטול ללקוחות", exact=True).click()
             cutoff = owner.get_by_label("כמה שעות מראש אפשר לבטל?")
             expect(cutoff).to_have_value("4")
@@ -442,5 +445,271 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
             expect(notices).to_have_count(2)
             assert customer.evaluate("document.documentElement.scrollWidth === innerWidth")
             assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
+        finally:
+            chromium.close()
+
+
+def test_customer_reschedule_conflict_and_lost_response_refresh_both_views(two_businesses, monkeypatch):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database, repositories
+    from app.services import customer_cancellation
+
+    path, codes = two_businesses
+    local_now = datetime(2027, 1, 4, 9)
+    utc_now = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return utc_now.astimezone(tz) if tz else local_now
+
+    for service in (appointments, availability, owner_appointments):
+        monkeypatch.setattr(service, "datetime", SchedulingClock)
+    monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: local_now)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    actual_writes = []
+
+    def seed(start, stop, staff_id=1):
+        with closing(database.open_development_database(path)) as db, database.transaction(db):
+            return repositories.create_appointment(db, 1, 1, staff_id, start, stop,
+                items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
+        identifier = seed("2027-01-04T13:00:00", "2027-01-04T13:45:00")
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                headers = request.all_headers()
+                target = url.path + (f"?{url.query}" if url.query else "")
+                response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                if url.path.endswith("/rescheduling") and request.method == "POST":
+                    assert headers.get("if-match") and headers.get("x-csrf-token")
+                    assert request.post_data_json["confirm"] is True
+                    actual_writes.append(response.status_code)
+                    if response.status_code == 204:
+                        route.abort("failed")
+                        return
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def signed_in(role, suffix):
+                page = chromium.new_page(viewport={"width": 320, "height": 800})
+                page.clock.install(time=utc_now)
+                page.route("**/*", relay)
+                page.goto(DEVELOPMENT_ORIGIN + "/b/first/" + suffix)
+                page.get_by_label("קוד גישה").fill(codes[role])
+                page.get_by_role("button", name="כניסה", exact=True).click()
+                return page
+
+            owner = signed_in("OWNER", "owner/calendar")
+            row = owner.locator(".owner-agenda li").filter(has=owner.locator(
+                f'a[href="/b/first/owner/appointments/{identifier}?date=2027-01-04"]'))
+            expect(row).to_contain_text("13:00–13:45")
+            owner.get_by_label("טווח תצוגה").select_option("7")
+            owner.get_by_label("סינון צוות").select_option("1")
+            expect(row).to_contain_text("13:00–13:45")
+
+            customer = signed_in("CUSTOMER", "appointments")
+            move = customer.get_by_role("button", name="שינוי תור", exact=True)
+            move.focus()
+            customer.keyboard.press("Enter")
+            expect(customer.get_by_role("heading", name="בחירת מועד חדש")).to_be_focused()
+            customer.get_by_label("שעה חדשה").select_option("2027-01-04T14:00:00")
+            customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+            expect(customer.get_by_role("heading", name="לאשר שינוי תור?")).to_be_focused()
+            expect(customer.get_by_text("מועד נוכחי:")).to_contain_text("13:00")
+            expect(customer.get_by_text("מועד חדש:", exact=False)).to_contain_text("14:00")
+            assert not actual_writes
+
+            seed("2027-01-04T14:00:00", "2027-01-04T14:45:00")
+            customer.get_by_role("button", name="אישור שינוי תור").click()
+            expect(customer.get_by_role("alert")).to_contain_text("לא שינינו את התור המקורי")
+            expect(customer.get_by_text("מועד נוכחי:")).to_contain_text("13:00")
+            expect(row).to_contain_text("13:00–13:45")
+
+            customer.get_by_label("תאריך חדש").fill("2027-01-05")
+            customer.get_by_label("שעה חדשה").select_option("2027-01-05T14:00:00")
+            customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+            customer.get_by_role("button", name="אישור שינוי תור").click()
+            expect(customer.get_by_role("alert")).to_contain_text("לא התקבל אישור לשינוי")
+            expect(customer.locator("article").filter(has_text="05/01/2027 · 14:00")).to_have_count(1)
+            expect(customer.locator("article").filter(has_text="04/01/2027 · 13:00")).to_have_count(0)
+            assert actual_writes == [409, 204]
+
+            row.get_by_role("link").focus()
+            owner.clock.run_for(30_010)
+            expect(owner.get_by_role("link", name="פרטי התור ששונה")).to_have_count(1)
+            notice = owner.get_by_text("לקוח שינה תור:", exact=False)
+            expect(notice).to_contain_text("13:00")
+            expect(notice).to_contain_text("14:00")
+            expect(row).to_contain_text("14:00–14:45")
+            expect(row.get_by_role("link")).to_be_focused()
+            expect(owner.get_by_label("סינון צוות")).to_have_value("1")
+            expect(owner.get_by_label("טווח תצוגה")).to_have_value("7")
+            assert customer.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
+        finally:
+            chromium.close()
+
+
+@pytest.mark.parametrize("burst", [None, "move", "cancel", "paging"],
+                         ids=["overnight", "move-overflow", "cancel-overflow", "stale-pagination"])
+def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses, monkeypatch, burst):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database, repositories
+    from app.services import customer_cancellation
+
+    path, codes = two_businesses
+    local_now = datetime(2027, 1, 4, 9)
+    utc_now = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return utc_now.astimezone(tz) if tz else local_now
+
+    monkeypatch.setattr(appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: local_now)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    fail_first_page = False
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
+        with closing(database.open_development_database(path)) as db, database.transaction(db):
+            identifier = repositories.create_appointment(
+                db, 1, 1, 1, "2027-01-05T23:45:00", "2027-01-06T00:30:00",
+                items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+            if burst == "paging":
+                repositories.create_appointment(
+                    db, 1, 1, 1, "2027-01-06T14:00:00", "2027-01-06T14:45:00", status="COMPLETED",
+                    items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                if burst == "paging" and url.path == "/api/v1/owner/appointments" and request.method == "GET":
+                    target = target.replace("limit=50", "limit=1")
+                    if fail_first_page and "cursor=" not in url.query:
+                        route.abort("failed")
+                        return
+                response = client.request(request.method, target, headers=request.all_headers(),
+                                          content=request.post_data_buffer, follow_redirects=False)
+                client.cookies.clear()
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def signed_in(role, route):
+                page = chromium.new_page(viewport={"width": 320, "height": 800})
+                page.clock.install(time=utc_now)
+                page.route("**/*", relay)
+                page.goto(DEVELOPMENT_ORIGIN + "/b/first/" + route)
+                page.get_by_label("קוד גישה").fill(codes[role])
+                page.get_by_role("button", name="כניסה", exact=True).click()
+                return page
+
+            row_link = f'.owner-agenda a[href="/b/first/owner/appointments/{identifier}?date=2027-01-06"]'
+            owner = signed_in("OWNER", "owner/calendar")
+            other_owner_tab = signed_in("OWNER", "owner/calendar")
+            for page in (owner, other_owner_tab):
+                page.get_by_label("תאריך ביומן").fill("2027-01-06")
+                page.get_by_label("סינון צוות").select_option("1")
+                expect(page.locator(row_link)).to_be_visible()
+            owner.locator(row_link).focus()
+            outside = other_owner_tab.get_by_label("סינון צוות")
+            outside.focus()
+            expect(outside).to_be_focused()
+
+            if burst in ("move", "cancel"):
+                # Simulate a second tab being hidden while the appointment changes.
+                other_owner_tab.evaluate("""() => {
+                    Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+            customer = signed_in("CUSTOMER", "appointments")
+            if burst in ("cancel", "paging"):
+                customer.get_by_role("button", name="ביטול תור", exact=True).click()
+                customer.get_by_role("button", name="אישור ביטול תור").click()
+                expect(customer.get_by_text("התור בוטל.", exact=False)).to_be_visible()
+            else:
+                customer.get_by_role("button", name="שינוי תור", exact=True).click()
+                customer.get_by_label("תאריך חדש").fill("2027-01-07")
+                customer.get_by_label("שעה חדשה").select_option("2027-01-07T14:00:00")
+                customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+                customer.get_by_role("button", name="אישור שינוי תור").click()
+                expect(customer.get_by_text("מועד התור שונה.", exact=False)).to_be_visible()
+
+            if burst == "paging":
+                fail_first_page = True
+                owner.clock.run_for(30_010)
+                warning = owner.get_by_role("alert").filter(has_text="מוצגים התורים מהטעינה האחרונה")
+                expect(warning).to_be_visible()
+                owner.get_by_role("button", name="טעינת תורים נוספים").click()
+                expect(owner.locator(".owner-agenda li")).to_have_count(2)
+                cancelled_row = owner.locator(row_link).locator("xpath=ancestor::li[1]")
+                expect(cancelled_row.locator(".owner-state")).to_have_text("נקבע")
+                expect(warning).to_be_visible()
+                fail_first_page = False
+                owner.get_by_role("button", name="רענון יומן").click()
+                expect(cancelled_row.locator(".owner-state")).to_have_text("בוטל")
+                expect(warning).to_have_count(0)
+                return
+
+            if burst:
+                # The only notice relevant to the selected view falls out of
+                # the bounded list. The appointments still exist in SQLite.
+                with closing(database.open_development_database(path)) as db, database.transaction(db):
+                    for day in range(12, 32):
+                        when = f"2027-01-{day:02}T14:00:00"
+                        end = f"2027-01-{day:02}T14:45:00"
+                        other = repositories.create_appointment(db, 1, 1, 1, when, end,
+                            status="CANCELLED" if burst == "cancel" else "BOOKED",
+                            items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+                        if burst == "cancel":
+                            repositories.record_customer_cancellation(db, 1, other, f"2099-01-{day:02} 00:00:00")
+                        else:
+                            repositories.record_customer_reschedule(db, 1, other, 1,
+                                previous_start=f"2027-01-{day:02}T11:00:00", previous_end=f"2027-01-{day:02}T11:45:00",
+                                new_start=when, new_end=end)
+                other_owner_tab.clock.run_for(30_010)
+                expect(other_owner_tab.locator(row_link)).to_be_visible()
+                expect(other_owner_tab.locator('.owner-agenda .owner-state')).to_have_text("נקבע")
+                other_owner_tab.evaluate("""() => {
+                    delete document.visibilityState;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+
+            owner.clock.run_for(30_010)
+            if not burst:
+                other_owner_tab.clock.run_for(30_010)
+            for page in (owner, other_owner_tab):
+                name = "פרטי התור שבוטל" if burst == "cancel" else "פרטי התור ששונה"
+                expect(page.get_by_role("link", name=name)).to_have_count(20 if burst else 1)
+                if burst == "cancel":
+                    expect(page.locator(".owner-agenda .owner-state")).to_have_text("בוטל")
+                else:
+                    expect(page.locator(row_link)).to_have_count(0)
+                    expect(page.get_by_text("אין תורים בטווח שנבחר.")).to_be_visible()
+                expect(page.get_by_label("סינון צוות")).to_have_value("1")
+                expect(page.get_by_label("תאריך ביומן")).to_have_value("2027-01-06")
+            if burst == "cancel":
+                expect(owner.locator(row_link)).to_be_focused()
+            else:
+                expect(owner.get_by_role("heading", name="יום רביעי, 6 בינואר 2027")).to_be_focused()
+            if not burst:
+                expect(outside).to_be_focused()
         finally:
             chromium.close()

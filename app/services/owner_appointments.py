@@ -231,7 +231,8 @@ class OwnerAppointments:
         with read_snapshot(self.connection):
             policy = cancellation_policy(self.connection, self.business_id)
             return {"cutoff_hours": policy.hours, "enabled": policy.enabled,
-                    "notices": repositories.list_customer_cancellations(self.connection, self.business_id, limit=20)}
+                    "notices": repositories.list_customer_cancellations(self.connection, self.business_id, limit=20),
+                    "reschedule_notices": repositories.list_customer_reschedules(self.connection, self.business_id, limit=20)}
 
     def set_cancellation_cutoff(self, hours):
         with transaction(self.connection):
