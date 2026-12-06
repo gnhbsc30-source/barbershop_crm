@@ -40,12 +40,12 @@ function Summary({quote}: {quote: Quote}) {
 
 type Load<T> = {status: 'loading'} | {status: 'error'; message: string} | {status: 'ready'; data: T};
 
-function useCustomerRead<T>(slug: string, path: string, onSessionLost: () => void): Load<T> {
-  const [result, setResult] = useState<Load<T>>({status: 'loading'});
+function useCustomerRead<T>(slug: string, path: string, onSessionLost: () => void, revision = 0): Load<T> {
+  const [result, setResult] = useState<{revision: number; load: Load<T>}>();
   useEffect(() => {
     const controller = new AbortController();
     customerApi<T>(slug, path, controller.signal).then(
-      data => { if (!controller.signal.aborted) setResult({status: 'ready', data}); },
+      data => { if (!controller.signal.aborted) setResult({revision, load: {status: 'ready', data}}); },
       failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && failure.status === 401) {
@@ -57,12 +57,12 @@ function useCustomerRead<T>(slug: string, path: string, onSessionLost: () => voi
           ? 'התאריך מחוץ לטווח ההזמנות.'
           : code === 'AVAILABLE_SLOTS_BUSY' ? 'חיפוש השעות עמוס כרגע. אפשר לרענן בעוד רגע.'
           : 'לא ניתן לטעון את המידע.';
-        setResult({status: 'error', message});
+        setResult({revision, load: {status: 'error', message}});
       },
     );
     return () => controller.abort();
-  }, [slug, path, onSessionLost]);
-  return result;
+  }, [slug, path, onSessionLost, revision]);
+  return result?.revision === revision ? result.load : {status: 'loading'};
 }
 
 function Status({load}: {load: Load<unknown>}) {
@@ -349,30 +349,110 @@ export function Customer({slug, availability, navigate, onSessionLost, csrfToken
 }
 
 const statuses = {BOOKED: 'נקבע', COMPLETED: 'הושלם', CANCELLED: 'בוטל', NO_SHOW: 'לא הגיעו'};
-export function CustomerAppointments({slug, onSessionLost, resumeBooking}: IdentityProps & {
-  resumeBooking?: () => void;
+type HistoryAppointment = Appointment & {cancellation: {state: 'available' | 'contact' | 'unavailable'; version: string | null}};
+type History = {appointments: HistoryAppointment[]; next_before_id: ResourceId | null; has_more: boolean;
+  cancellation_cutoff_hours: number; cancellation_enabled: boolean; business_contact_phone: string | null};
+export function CustomerAppointments({slug, csrfToken, onSessionLost, resumeBooking}: IdentityProps & {
+  csrfToken: string; resumeBooking?: () => void;
 }) {
   const [before, setBefore] = useState<ResourceId | null>(null);
   return <section aria-labelledby="my-appointments">
     <h2 id="my-appointments">התורים שלי</h2>
-    <AppointmentsPage key={before ?? 'first'} slug={slug} onSessionLost={onSessionLost} before={before} onPage={setBefore} resumeBooking={resumeBooking}/>
+    <AppointmentsPage key={before ?? 'first'} slug={slug} csrfToken={csrfToken} onSessionLost={onSessionLost}
+      before={before} onPage={setBefore} resumeBooking={resumeBooking}/>
   </section>;
 }
 
-function AppointmentsPage({slug, onSessionLost, before, onPage, resumeBooking}: IdentityProps & {
-  before: ResourceId | null; onPage: (id: ResourceId | null) => void; resumeBooking?: () => void;
+function AppointmentsPage({slug, csrfToken, onSessionLost, before, onPage, resumeBooking}: IdentityProps & {
+  csrfToken: string; before: ResourceId | null; onPage: (id: ResourceId | null) => void; resumeBooking?: () => void;
 }) {
-  const result = useCustomerRead<{appointments: Appointment[]; next_before_id: ResourceId | null; has_more: boolean}>(
-    slug, '/appointments?limit=20' + (before ? '&before_id=' + encodeURIComponent(before) : ''), onSessionLost);
-  if (result.status !== 'ready') return <Status load={result}/>;
+  const [revision, setRevision] = useState(0);
+  const result = useCustomerRead<History>(slug, '/appointments?limit=20' +
+    (before ? '&before_id=' + encodeURIComponent(before) : ''), onSessionLost, revision);
+  const [selected, select] = useState<ResourceId>();
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{message: string; error: boolean}>();
+  const active = useRef<AbortController | null>(null);
+  const confirmationHeading = useRef<HTMLHeadingElement>(null);
+  const feedbackNode = useRef<HTMLParagraphElement>(null);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => { if (selected) confirmationHeading.current?.focus(); }, [selected]);
+  useEffect(() => { if (feedback) feedbackNode.current?.focus(); }, [feedback]);
+  const refresh = () => setRevision(current => current + 1);
+
+  function exitConfirmation() {
+    select(undefined);
+    requestAnimationFrame(() => returnFocus.current?.focus());
+  }
+
+  async function cancel(item: HistoryAppointment) {
+    if (active.current || selected !== item.appointment_id || item.cancellation.state !== 'available' ||
+        !item.cancellation.version) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      await customerPost<void>(slug, '/appointments/' + item.appointment_id + '/cancellation',
+        csrfToken, {confirm: true}, controller.signal, item.cancellation.version);
+      if (controller.signal.aborted) return;
+      setFeedback({error: false, message: 'התור בוטל. הוא עדיין מופיע בהיסטוריה.'});
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && (failure.status === 401 || failure.message === 'CSRF_FAILED')) {
+        onSessionLost();
+        return;
+      }
+      const code = failure instanceof ApiError ? failure.message : '';
+      setFeedback({error: true, message: code === 'CUSTOMER_CANCELLATION_CLOSED'
+        ? 'חלף המועד לביטול דרך האפליקציה. כדי לבטל, פנו למספרה.'
+        : failure instanceof ApiError && [404, 409, 412].includes(failure.status)
+          ? 'התור השתנה. בדקו את מצבו המעודכן לפני שתנסו שוב.'
+          : 'לא התקבל אישור לביטול. בדקו את מצב התור לפני שתנסו שוב.'});
+    } finally {
+      if (!controller.signal.aborted) {
+        setBusy(false);
+        select(undefined);
+        refresh();
+      }
+      active.current = null;
+    }
+  }
+
+  const data = result.status === 'ready' ? result.data : null;
   return <>
-    {!result.data.appointments.length && <p role="status">לא נמצאו תורים.</p>}
-    {result.data.appointments.map(item => <article className="booking-summary" key={item.appointment_id}>
-      <h3>תור: {statuses[item.status]}</h3><Summary quote={item}/>
-    </article>)}
-    {result.data.has_more && result.data.next_before_id &&
-      <button type="button" onClick={() => onPage(result.data.next_before_id)}>תורים קודמים</button>}
-    {before && <button type="button" onClick={() => onPage(null)}>לתורים האחרונים</button>}
-    {resumeBooking && <button type="button" onClick={resumeBooking}>בדקתי את התורים, להזמנה חדשה</button>}
+    {feedback && <p ref={feedbackNode} tabIndex={-1} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
+    {!data ? <><Status load={result}/>{result.status === 'error' && <button type="button" onClick={refresh}>טעינה מחדש</button>}</> : <>
+      {!data.appointments.length && <p role="status">לא נמצאו תורים.</p>}
+      {!resumeBooking && data.cancellation_enabled && data.appointments.some(item => item.cancellation?.state !== 'unavailable') &&
+        <p>{data.cancellation_cutoff_hours > 0
+          ? `אפשר לבטל באפליקציה כשנותרו לפחות ${data.cancellation_cutoff_hours} שעות לתור.`
+          : 'אפשר לבטל באפליקציה כל עוד התור לא התחיל.'}</p>}
+      {data.appointments.map(item => <article className="booking-summary" key={item.appointment_id}>
+        <h3>תור: {statuses[item.status]}</h3><Summary quote={item}/>
+        {!resumeBooking && item.cancellation?.state === 'available' && <>
+          <button type="button" disabled={busy || selected !== undefined} onClick={event => {
+              returnFocus.current = event.currentTarget;
+              select(item.appointment_id);
+            }}>ביטול תור</button>
+          {selected === item.appointment_id && <section aria-labelledby="customer-cancel-heading">
+            <h4 id="customer-cancel-heading" ref={confirmationHeading} tabIndex={-1}>לבטל את התור?</h4>
+            <p>השעה תתפנה ובעל המספרה יקבל עדכון. אי אפשר להחזיר את התור אחרי הביטול.</p>
+            <div className="filters">
+              <button type="button" disabled={busy} onClick={() => void cancel(item)}>אישור ביטול תור</button>
+              <button type="button" disabled={busy} onClick={exitConfirmation}>להשאיר את התור</button>
+            </div>
+          </section>}
+        </>}
+        {!resumeBooking && item.cancellation?.state === 'contact' && <p>כדי לבטל את התור, {data.business_contact_phone
+          ? <a href={'tel:' + data.business_contact_phone}>התקשרו למספרה</a>
+          : 'פנו למספרה ישירות'}.</p>}
+      </article>)}
+      {data.has_more && data.next_before_id && <button type="button" disabled={busy || selected !== undefined}
+        onClick={() => onPage(data.next_before_id)}>תורים קודמים</button>}
+      {before && <button type="button" disabled={busy || selected !== undefined} onClick={() => onPage(null)}>לתורים האחרונים</button>}
+      {resumeBooking && <button type="button" onClick={resumeBooking}>בדקתי את התורים, להזמנה חדשה</button>}
+    </>}
   </>;
 }

@@ -18,9 +18,11 @@ def get_booking_business(connection: Connection, business_id: int) -> dict[str, 
 
 def get_customer_appointment_rows(connection: Connection, business_id: int, customer_id: int, *,
                                   limit: int = 21, before_id: int | None = None,
-                                  status: str | None = None, appointment_id: int | None = None) -> list[dict[str, Any]]:
-    query = """SELECT a.id AS appointment_id, a.staff_id, s.name AS staff_name,
-                      a.start_datetime, a.end_datetime, a.status, a.notes
+                                  status: str | None = None, appointment_id: int | None = None,
+                                  include_revision: bool = False) -> list[dict[str, Any]]:
+    revision = ", a.updated_at" if include_revision else ""
+    query = f"""SELECT a.id AS appointment_id, a.staff_id, s.name AS staff_name,
+                       a.start_datetime, a.end_datetime, a.status, a.notes{revision}
                FROM appointments AS a
                JOIN staff AS s ON s.business_id = a.business_id AND s.id = a.staff_id
                WHERE a.business_id = ? AND a.customer_id = ?"""
@@ -854,3 +856,43 @@ def create_owner_booking_attempt(connection, business_id, owner_user_id, attempt
            VALUES (?, ?, ?, ?, ?)""",
         (business_id, owner_user_id, attempt_key, request_digest, appointment_id),
     )
+
+
+def update_cancellation_cutoff(connection, business_id, hours):
+    connection.execute(
+        """INSERT INTO business_settings (business_id, cancellation_cutoff_hours) VALUES (?, ?)
+           ON CONFLICT (business_id) DO UPDATE SET
+             cancellation_cutoff_hours = excluded.cancellation_cutoff_hours, updated_at = CURRENT_TIMESTAMP""",
+        (business_id, hours))
+
+
+def get_business_contact_phone(connection, business_id):
+    row = connection.execute("SELECT phone FROM businesses WHERE id = ? AND is_active = 1",
+                             (business_id,)).fetchone()
+    return row["phone"] if row else None
+
+
+def cancel_customer_appointment(connection, business_id, customer_id, appointment_id, *, cancelled_at, revision):
+    return connection.execute(
+        """UPDATE appointments SET status = 'CANCELLED', cancelled_at = ?, updated_at = ?
+           WHERE business_id = ? AND customer_id = ? AND id = ? AND status = 'BOOKED'""",
+        (cancelled_at, revision, business_id, customer_id, appointment_id)).rowcount == 1
+
+
+def record_customer_cancellation(connection, business_id, appointment_id, cancelled_at):
+    connection.execute(
+        "INSERT INTO customer_cancellations(business_id, appointment_id, cancelled_at) VALUES (?, ?, ?)",
+        (business_id, appointment_id, cancelled_at))
+
+
+def list_customer_cancellations(connection, business_id, limit):
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'customer_cancellations'"
+    ).fetchone() is None:
+        return []
+    return [dict(row) for row in connection.execute(
+        """SELECT a.id AS appointment_id, a.start_datetime, e.cancelled_at
+           FROM customer_cancellations AS e
+           JOIN appointments AS a ON a.business_id = e.business_id AND a.id = e.appointment_id
+           WHERE e.business_id = ? ORDER BY e.cancelled_at DESC, e.appointment_id DESC LIMIT ?""",
+        (business_id, limit)).fetchall()]

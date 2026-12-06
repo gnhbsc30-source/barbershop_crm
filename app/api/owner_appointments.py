@@ -9,14 +9,15 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, Request
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from app.api.auth_dependencies import AuthHTTPError, require_authenticated_session, require_csrf_session, require_owner
-from app.api.booking_dependencies import positive_query, query_keys, read_customer_body
+from app.api.booking_dependencies import appointment_if_match, positive_query, query_keys, read_customer_body
 from app.api.customer_booking_models import StrictModel, request_contract
 from app.api.owner_appointment_models import (
     AppointmentDetail, BookingOptions, CalendarAppointment, CustomerPage,
     OwnerAppointmentEdit, OwnerAppointmentStatus, OwnerBooking, OwnerSlot, SlotQuote, BookingAttemptResolution, validated_phone,
+    OwnerCancellationPanel, OwnerCancellationSettings,
 )
 from app.core import booking_clock
 from app.api.tenant_context import check_tenant_header
@@ -205,15 +206,6 @@ async def book(request: Request, context=Depends(require_owner_mutation)):
 
 
 
-def appointment_if_match(request):
-    tokens = request.headers.getlist("if-match")
-    if not tokens:
-        raise AuthHTTPError(428, "IF_MATCH_REQUIRED")
-    if len(tokens) != 1 or re.fullmatch(r'"[a-f0-9]{64}"', tokens[0]) is None:
-        raise AuthHTTPError(422, "INVALID_IF_MATCH")
-    return tokens[0]
-
-
 @router.patch("/appointments/{appointment_id}", response_model=AppointmentDetail,
               openapi_extra=request_contract(OwnerAppointmentEdit))
 async def edit(appointment_id: str, request: Request, context=Depends(require_owner_mutation)):
@@ -233,3 +225,16 @@ async def change_status(appointment_id: str, request: Request, context=Depends(r
     data = await read_customer_body(request, OwnerAppointmentStatus, unique_members=True)
     return await run_in_threadpool(execute_owner, request, context,
         lambda service: service.change_status(identifier, data.status, expected, detail_response), scheduling=True)
+
+
+@router.get("/customer-cancellations", response_model=OwnerCancellationPanel)
+def customer_cancellations(request: Request, context=Depends(require_owner)):
+    query_keys(request)
+    return execute_owner(request, context, lambda service: OwnerCancellationPanel.model_validate(service.cancellation_panel()))
+
+
+@router.patch("/customer-cancellations", status_code=204, openapi_extra=request_contract(OwnerCancellationSettings))
+async def edit_customer_cancellation_policy(request: Request, context=Depends(require_owner_mutation)):
+    data = await read_customer_body(request, OwnerCancellationSettings, unique_members=True)
+    await run_in_threadpool(execute_owner, request, context, lambda service: service.set_cancellation_cutoff(data.cutoff_hours))
+    return Response(status_code=204)

@@ -7,12 +7,13 @@ import {OwnerError, ownerError, statuses, useOwnerAction, useOwnerRead} from './
 import {resourceId} from './transport';
 import type {ResourceId} from './transport';
 import {OwnerLink} from './owner-navigation';
+import {OwnerCancellation} from './owner-cancellation';
 
 type Props = {
-  slug: string; base: string; navigate: (target: string) => void; initialDay: string; today: string; onSessionLost: () => void;
+  slug: string; base: string; navigate: (target: string) => void; initialDay: string; today: string; csrf: string; onSessionLost: () => void;
 };
 
-export function OwnerCalendar({slug, base, navigate, initialDay, today, onSessionLost}: Props) {
+export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, onSessionLost}: Props) {
   const [date, setDate] = useState(initialDay);
   const [range, setRange] = useState(1);
   const [staff, setStaff] = useState<ResourceId>();
@@ -24,6 +25,7 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, onSessio
       <OwnerLink className="owner-link-button" base={base} target={'owner/book?date=' + (validDay(date) ? date : initialDay)}
         navigate={navigate}>קביעת תור חדש</OwnerLink>
     </header>
+    <OwnerCancellation slug={slug} base={base} navigate={navigate} csrf={csrf} onSessionLost={onSessionLost}/>
     <div className="owner-controls">
       <label>תאריך ביומן<input type="date" value={date} onChange={event => setDate(event.target.value)}/></label>
       <label>טווח תצוגה<select value={range} onChange={event => setRange(Number(event.target.value))}><option value={1}>יום</option><option value={7}>שבעה ימים</option></select></label>

@@ -12,6 +12,8 @@ DATABASE_PATH = BASE_DIR / settings.database_path
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 OWNER_BOOKING_ATTEMPTS_SQL = SCHEMA_PATH.with_name("owner_booking_attempts.sql").read_text(encoding="utf-8")
 
+CUSTOMER_CANCELLATIONS_SQL = SCHEMA_PATH.with_name("customer_cancellations.sql").read_text(encoding="utf-8")
+
 
 def get_connection() -> sqlite3.Connection:
     """Create and configure a SQLite database connection."""
@@ -97,3 +99,12 @@ def transaction(connection: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 def ensure_owner_booking_attempts(connection: sqlite3.Connection) -> None:
     """Add the receipt table within the caller's authenticated write transaction."""
     connection.execute(OWNER_BOOKING_ATTEMPTS_SQL)
+
+
+def ensure_customer_cancellations(connection: sqlite3.Connection) -> None:
+    """Adopt the optional event table inside the cancellation transaction."""
+    connection.execute(CUSTOMER_CANCELLATIONS_SQL)
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_customer_cancellations_recent "
+        "ON customer_cancellations (business_id, cancelled_at DESC, appointment_id DESC)"
+    )

@@ -417,6 +417,7 @@ def test_only_approved_routes_and_no_cors(client):
                                           "/api/v1/customer/appointments/{appointment_id}",
                                           "/api/v1/owner/appointments", "/api/v1/owner/appointments/{appointment_id}",
                                           "/api/v1/owner/appointments/{appointment_id}/status",
+                                          "/api/v1/owner/customer-cancellations", "/api/v1/customer/appointments/{appointment_id}/cancellation",
                                           "/api/v1/owner/customers", "/api/v1/owner/booking-options",
                                           "/api/v1/owner/appointment-quotes", "/api/v1/owner/appointment-attempts/resolve",
                                           "/api/v1/public/businesses/{slug}",

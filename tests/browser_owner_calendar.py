@@ -295,3 +295,105 @@ def test_owner_calendar_status_confirmation_and_live_grace_period(two_businesses
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         finally:
             chromium.close()
+
+
+def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesses, monkeypatch):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from test_auth_api import execute
+    from app.db import database, repositories
+    from app.services import customer_cancellation
+
+    path, codes = two_businesses
+    local_now = datetime(2027, 1, 4, 9)
+    utc_now = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+    monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: local_now)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    writes = []
+    lost = False
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
+        execute(path, "UPDATE businesses SET phone='03-555-0100' WHERE id=1")
+        with closing(database.open_development_database(path)) as db, database.transaction(db):
+            for hour in (12, 13):
+                repositories.create_appointment(
+                    db, 1, 1, 1, f"2027-01-04T{hour}:00:00", f"2027-01-04T{hour}:45:00",
+                    items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                headers = request.all_headers()
+                response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                cancellation = url.path.endswith("/cancellation") and request.method == "POST"
+                if cancellation or request.method == "PATCH":
+                    assert headers.get("x-csrf-token") and headers.get("x-barbershop-slug") == "first"
+                    if cancellation:
+                        assert headers.get("if-match") and request.post_data_json == {"confirm": True}
+                    writes.append((request.method, url.path, response.status_code))
+                    if cancellation and lost:
+                        assert response.status_code == 204
+                        route.abort("failed")
+                        return
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def signed_in(role, suffix):
+                page = chromium.new_page(viewport={"width": 320, "height": 800})
+                page.clock.install(time=utc_now)
+                page.route("**/*", relay)
+                page.goto(DEVELOPMENT_ORIGIN + "/b/first/" + suffix)
+                page.get_by_label("קוד גישה").fill(codes[role])
+                page.get_by_role("button", name="כניסה", exact=True).click()
+                return page
+
+            owner = signed_in("OWNER", "owner/calendar")
+            expect(owner.get_by_text("אין ביטולים מצד לקוחות.", exact=True)).to_be_visible()
+            customer = signed_in("CUSTOMER", "appointments")
+            expect(customer.get_by_role("link", name="התקשרו למספרה")).to_have_attribute("href", "tel:035550100")
+            cancel = customer.get_by_role("button", name="ביטול תור", exact=True)
+            expect(cancel).to_have_count(1)
+            cancel.focus()
+            customer.keyboard.press("Enter")
+            expect(customer.get_by_role("heading", name="לבטל את התור?")).to_be_focused()
+            customer.get_by_role("button", name="להשאיר את התור").click()
+            expect(cancel).to_be_focused()
+            assert writes == []
+            cancel.click()
+            customer.get_by_role("button", name="אישור ביטול תור").click()
+            expect(customer.get_by_text("התור בוטל. הוא עדיין מופיע בהיסטוריה.")).to_be_visible()
+            expect(customer.get_by_role("heading", name="תור: בוטל")).to_have_count(1)
+            owner.clock.run_for(30_010)
+            notices = owner.get_by_role("link", name="פרטי התור שבוטל")
+            expect(notices).to_have_count(1)
+            expect(notices.first).to_have_attribute("href", "/b/first/owner/appointments/2?date=2027-01-04")
+            owner.get_by_text("מדיניות ביטול ללקוחות", exact=True).click()
+            cutoff = owner.get_by_label("כמה שעות מראש אפשר לבטל?")
+            expect(cutoff).to_have_value("4")
+            cutoff.fill("2")
+            owner.get_by_role("button", name="שמירת מדיניות ביטול").click()
+            expect(owner.get_by_text("מדיניות הביטול נשמרה.")).to_be_visible()
+            owner.reload()
+            owner.get_by_text("מדיניות ביטול ללקוחות", exact=True).click()
+            expect(cutoff).to_have_value("2")
+            customer.reload()
+            expect(customer.get_by_role("link", name="התקשרו למספרה")).to_have_count(0)
+            expect(cancel).to_have_count(1)
+            cancel.click()
+            lost = True
+            customer.get_by_role("button", name="אישור ביטול תור").click()
+            expect(customer.get_by_role("alert").filter(has_text="לא התקבל אישור לביטול")).to_be_visible()
+            expect(customer.get_by_role("heading", name="תור: בוטל")).to_have_count(2)
+            assert [row[2] for row in writes] == [204, 204, 204]
+            owner.get_by_role("button", name="רענון התראות").click()
+            expect(notices).to_have_count(2)
+            assert customer.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
+        finally:
+            chromium.close()

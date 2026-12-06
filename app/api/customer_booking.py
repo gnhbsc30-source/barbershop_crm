@@ -6,15 +6,15 @@ import re
 from fastapi import APIRouter, Depends, Request
 
 from app.api.auth_dependencies import AuthHTTPError, SESSION_COOKIE, require_customer
-from app.api.booking_dependencies import execute_booking, positive_query, query_keys, require_customer_post, read_customer_body, search_owner
+from app.api.booking_dependencies import appointment_if_match, execute_booking, positive_query, query_keys, require_customer_post, read_customer_body, search_owner
 from app.api.customer_booking_models import (
     SearchRequest, BookingRequest, SelectionRequest, CatalogResponse, StaffResponse,
-    SearchResponse, AppointmentView, HistoryResponse, request_contract,
+    SearchResponse, AppointmentView, HistoryResponse, CustomerCancellationRequest, request_contract,
 )
 from app.core.slot_admission import SlotsBusy
 from app.services.available_slots import available_slots
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 
 router = APIRouter(prefix="/api/v1/customer")
@@ -113,3 +113,14 @@ def detail(appointment_id: str, request: Request, context=Depends(require_custom
     query_keys(request)
     identifier = positive_query(appointment_id)
     return execute_booking(request, context, lambda service: service.history(appointment_id=identifier), response_model=AppointmentView)
+
+
+@router.post("/appointments/{appointment_id}/cancellation", status_code=204,
+             openapi_extra=request_contract(CustomerCancellationRequest))
+async def cancel(appointment_id: str, request: Request, context=Depends(require_customer_post)):
+    identifier = positive_query(appointment_id)
+    expected = appointment_if_match(request)
+    await read_customer_body(request, CustomerCancellationRequest, unique_members=True)
+    await run_in_threadpool(execute_booking, request, context,
+                            lambda service: service.cancel(identifier, expected), True)
+    return Response(status_code=204)

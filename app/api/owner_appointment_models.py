@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from app.services.customer_cancellation import MAX_CUTOFF_HOURS
 from app.api.customer_booking_models import (
     Confirmation, PositiveID, PriceSummary, QuoteView, SlotRequest, StrictModel,
 )
@@ -127,3 +128,18 @@ class BookingAttemptResolution(StrictModel):
     saved: bool
     appointment_id: PositiveID | None
     start_datetime: str | None
+
+
+class CancellationNotice(StrictModel):
+    appointment_id: PositiveID
+    start_datetime: str
+    cancelled_at: str
+
+
+class OwnerCancellationSettings(StrictModel):
+    cutoff_hours: Annotated[int, Field(ge=0, le=MAX_CUTOFF_HOURS)]
+
+
+class OwnerCancellationPanel(OwnerCancellationSettings):
+    enabled: bool
+    notices: list[CancellationNotice]

@@ -1,6 +1,8 @@
 """Customer application orchestration, reusing deterministic domain services."""
 
+from app.core import booking_clock
 from app.db import repositories
+from app.services import customer_cancellation
 from app.services.appointments import AppointmentBookingError, AppointmentService, ResolvedAppointmentItem
 from app.db.database import read_snapshot
 from app.services.availability import AvailabilityEngine
@@ -140,11 +142,16 @@ class CustomerBooking:
             logging.getLogger(__name__).error("Could not remove ownership for a committed booking search")
         return response
 
+    def cancel(self, appointment_id, expected_version):
+        customer_cancellation.cancel_customer_appointment(self.connection, self.business_id, self.principal.customer_id,
+                                    appointment_id, expected_version)
+
     def history(self, *, limit=20, before_id=None, status=None, appointment_id=None):
         with read_snapshot(self.connection):
             rows = repositories.get_customer_appointment_rows(
                 self.connection, self.business_id, self.principal.customer_id,
-                limit=limit + 1, before_id=before_id, status=status, appointment_id=appointment_id)
+                limit=limit + 1, before_id=before_id, status=status, appointment_id=appointment_id,
+                include_revision=appointment_id is None)
             if appointment_id is not None and not rows:
                 raise AppointmentBookingError("APPOINTMENT_NOT_FOUND")
             has_more = len(rows) > limit
@@ -159,5 +166,15 @@ class CustomerBooking:
             values = [{**row, **item_summary(grouped[row["appointment_id"]])} for row in rows]
             if appointment_id is not None:
                 return values[0]
+            policy = customer_cancellation.cancellation_policy(self.connection, self.business_id)
+            business = repositories.get_booking_business(self.connection, self.business_id)
+            clock_ready = bool(business and booking_clock.scheduling_clock_ready(business["timezone"]))
+            now = customer_cancellation.cancellation_now()
+            for value in values:
+                value["cancellation"] = customer_cancellation.cancellation_preview(
+                    self.business_id, self.principal.customer_id, value, policy, now, clock_ready=clock_ready)
+                del value["updated_at"]
             return {"appointments": values, "has_more": has_more,
-                    "next_before_id": rows[-1]["appointment_id"] if has_more else None}
+                    "next_before_id": values[-1]["appointment_id"] if has_more else None,
+                    "cancellation_cutoff_hours": policy.hours, "cancellation_enabled": policy.enabled,
+                    "business_contact_phone": customer_cancellation.business_contact_phone(self.connection, self.business_id)}

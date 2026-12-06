@@ -709,6 +709,15 @@ Validate the exact interval using booked duration, active compatible destination
 
 ---
 
+## ADR-052 — Customer self-cancellation and in-app owner notices
+
+**Decision:** Use the existing `business_settings.cancellation_cutoff_hours` (default 4) and `allow_customer_cancel` flag. An authenticated owner can edit the cutoff for their business. A customer may explicitly cancel their own BOOKED appointment at or before the cutoff, as long as the appointment has not started. Use the existing business-local scheduling clock contract; a live production timezone rollout is not part of this checkpoint.
+
+- Customer paginated history includes an advisory action and an opaque appointment version when cancellation is available. An authenticated `POST /api/v1/customer/appointments/{id}/cancellation` requires strict confirmation and strong If-Match, session-bound CSRF, tenant and customer checks. Recheck the appointment version, state, policy and exact time inside one write transaction. Never delete a cancelled appointment or overwrite booked item snapshots. Any ambiguous response refreshes authoritative history without an automatic retry.
+- Write the original appointment's cancellation and one tenant-scoped in-app event in the same transaction. The owner calendar displays up to 20 recent notices with links to appointment details. The notice table and index are adopted during the first authorized cancellation without changing the sealed fixture schema or startup behavior. This is not a push/email/WhatsApp delivery mechanism; read receipts and waitlist actions are outside the scope.
+
+---
+
 ## Architecture Principle — Complexity-Driven Structure
 
 The project does not introduce classes, files, abstractions, interfaces, or design patterns merely for stylistic or "professional-looking" structure.
