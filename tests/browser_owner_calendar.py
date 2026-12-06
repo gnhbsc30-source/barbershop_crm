@@ -444,3 +444,112 @@ def test_customer_cancels_and_owner_gets_notice_and_changes_cutoff(two_businesse
             assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
         finally:
             chromium.close()
+
+
+def test_customer_reschedule_conflict_and_lost_response_refresh_both_views(two_businesses, monkeypatch):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database, repositories
+    from app.services import customer_cancellation
+
+    path, codes = two_businesses
+    local_now = datetime(2027, 1, 4, 9)
+    utc_now = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return utc_now.astimezone(tz) if tz else local_now
+
+    for service in (appointments, availability, owner_appointments):
+        monkeypatch.setattr(service, "datetime", SchedulingClock)
+    monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: local_now)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    actual_writes = []
+
+    def seed(start, stop, staff_id=1):
+        with closing(database.open_development_database(path)) as db, database.transaction(db):
+            return repositories.create_appointment(db, 1, 1, staff_id, start, stop,
+                items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
+        identifier = seed("2027-01-04T13:00:00", "2027-01-04T13:45:00")
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                headers = request.all_headers()
+                target = url.path + (f"?{url.query}" if url.query else "")
+                response = client.request(request.method, target, headers=headers, content=request.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                if url.path.endswith("/rescheduling") and request.method == "POST":
+                    assert headers.get("if-match") and headers.get("x-csrf-token")
+                    assert request.post_data_json["confirm"] is True
+                    actual_writes.append(response.status_code)
+                    if response.status_code == 204:
+                        route.abort("failed")
+                        return
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def signed_in(role, suffix):
+                page = chromium.new_page(viewport={"width": 320, "height": 800})
+                page.clock.install(time=utc_now)
+                page.route("**/*", relay)
+                page.goto(DEVELOPMENT_ORIGIN + "/b/first/" + suffix)
+                page.get_by_label("קוד גישה").fill(codes[role])
+                page.get_by_role("button", name="כניסה", exact=True).click()
+                return page
+
+            owner = signed_in("OWNER", "owner/calendar")
+            row = owner.locator(".owner-agenda li").filter(has=owner.locator(
+                f'a[href="/b/first/owner/appointments/{identifier}?date=2027-01-04"]'))
+            expect(row).to_contain_text("13:00–13:45")
+            owner.get_by_label("טווח תצוגה").select_option("7")
+            owner.get_by_label("סינון צוות").select_option("1")
+            expect(row).to_contain_text("13:00–13:45")
+
+            customer = signed_in("CUSTOMER", "appointments")
+            move = customer.get_by_role("button", name="שינוי תור", exact=True)
+            move.focus()
+            customer.keyboard.press("Enter")
+            expect(customer.get_by_role("heading", name="בחירת מועד חדש")).to_be_focused()
+            customer.get_by_label("שעה חדשה").select_option("2027-01-04T14:00:00")
+            customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+            expect(customer.get_by_role("heading", name="לאשר שינוי תור?")).to_be_focused()
+            expect(customer.get_by_text("מועד נוכחי:")).to_contain_text("13:00")
+            expect(customer.get_by_text("מועד חדש:", exact=False)).to_contain_text("14:00")
+            assert not actual_writes
+
+            seed("2027-01-04T14:00:00", "2027-01-04T14:45:00")
+            customer.get_by_role("button", name="אישור שינוי תור").click()
+            expect(customer.get_by_role("alert")).to_contain_text("לא שינינו את התור המקורי")
+            expect(customer.get_by_text("מועד נוכחי:")).to_contain_text("13:00")
+            expect(row).to_contain_text("13:00–13:45")
+
+            customer.get_by_label("תאריך חדש").fill("2027-01-05")
+            customer.get_by_label("שעה חדשה").select_option("2027-01-05T14:00:00")
+            customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+            customer.get_by_role("button", name="אישור שינוי תור").click()
+            expect(customer.get_by_role("alert")).to_contain_text("לא התקבל אישור לשינוי")
+            expect(customer.locator("article").filter(has_text="05/01/2027 · 14:00")).to_have_count(1)
+            expect(customer.locator("article").filter(has_text="04/01/2027 · 13:00")).to_have_count(0)
+            assert actual_writes == [409, 204]
+
+            owner.clock.run_for(30_010)
+            expect(owner.get_by_role("link", name="פרטי התור ששונה")).to_have_count(1)
+            notice = owner.get_by_text("לקוח שינה תור:", exact=False)
+            expect(notice).to_contain_text("13:00")
+            expect(notice).to_contain_text("14:00")
+            expect(row).to_contain_text("14:00–14:45")
+            expect(owner.get_by_label("סינון צוות")).to_have_value("1")
+            expect(owner.get_by_label("טווח תצוגה")).to_have_value("7")
+            assert customer.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
+        finally:
+            chromium.close()

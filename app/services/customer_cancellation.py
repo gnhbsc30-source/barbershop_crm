@@ -20,7 +20,10 @@ class CancellationPolicy:
     enabled: bool
 
     def allows(self, remaining: timedelta) -> bool:
-        return self.enabled and remaining > timedelta(0) and remaining // timedelta(hours=1) >= self.hours
+        return self.enabled and self.within_cutoff(remaining)
+
+    def within_cutoff(self, remaining: timedelta) -> bool:
+        return remaining > timedelta(0) and remaining // timedelta(hours=1) >= self.hours
 
 
 def cancellation_policy(connection, business_id):

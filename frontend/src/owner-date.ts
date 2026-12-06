@@ -30,10 +30,7 @@ export function startAt(day: string, time: string): string {
 
 export const minuteOf = (value: string) => value.slice(11, 16);
 
-export function timeOf(value: string): string {
-  const clock = value.slice(11).replace(/\.(\d*?[1-9])?0+$/, (_, fraction) => fraction ? '.' + fraction : '');
-  return clock.length === 8 && clock.endsWith(':00') ? clock.slice(0, 5) : clock;
-}
+export {timeOf} from './appointment-time.ts';
 
 // The time input edits whole minutes. A date-only move must carry the
 // original server clock, not round it through the input or a Date object.

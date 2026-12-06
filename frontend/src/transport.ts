@@ -5,7 +5,7 @@ export type ResourceId = string & {[idBrand]: true};
 
 const maxId = 9223372036854775807n;
 const idKeys = new Set(['business_id', 'staff_id', 'service_id', 'customer_id', 'owner_user_id',
-  'appointment_id', 'next_before_id', 'next_after_id', 'before_id', 'after_id']);
+  'appointment_id', 'notice_id', 'next_before_id', 'next_after_id', 'before_id', 'after_id']);
 
 export function resourceId(value: string): ResourceId {
   if (!/^[1-9][0-9]{0,18}$/.test(value) || BigInt(value) > maxId) {

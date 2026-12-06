@@ -6,7 +6,10 @@ import {labelDay, timeOf} from './owner-date';
 import {OwnerLink} from './owner-navigation';
 import type {ResourceId} from './transport';
 
-type Panel = {cutoff_hours: number; enabled: boolean; notices: {
+export type RescheduleNotice = {
+  notice_id: ResourceId; appointment_id: ResourceId; staff_id: ResourceId; previous_start: string; new_start: string;
+};
+type Panel = {cutoff_hours: number; enabled: boolean; reschedule_notices: RescheduleNotice[]; notices: {
   appointment_id: ResourceId; start_datetime: string; cancelled_at: string;
 }[]};
 type Verification = {cutoff: number; acknowledged: boolean};
@@ -18,9 +21,10 @@ const messages: Record<Outcome, string> = {
   different: 'הערך שהוזן לא בתוקף. סף הביטול השמור מוצג למעלה.',
 };
 
-export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, onNotices}: {
+export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, onNotices, onMoves}: {
   slug: string; base: string; navigate: (target: string) => void; csrf: string; onSessionLost: () => void;
   onNotices: (ids: ResourceId[]) => void;
+  onMoves: (notices: RescheduleNotice[]) => void;
 }) {
   const [panel, setPanel] = useState<Panel>();
   const [value, setValue] = useState<string>();
@@ -45,6 +49,7 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, on
           setPanel(value);
           setLoadError(false);
           onNotices(value.notices.map(notice => notice.appointment_id));
+          onMoves(value.reschedule_notices);
           // A read started for an earlier write cannot resolve a newer one.
           const verification = refreshRequest.verification;
           if (verification) {
@@ -67,7 +72,7 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, on
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [slug, onSessionLost, onNotices, refreshRequest]);
+  }, [slug, onSessionLost, onNotices, onMoves, refreshRequest]);
 
   function save() {
     if (!canSave) return;
@@ -102,6 +107,18 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, on
         <OwnerLink base={base} target={'owner/appointments/' + notice.appointment_id + '?date=' + day} navigate={navigate}>פרטי התור שבוטל</OwnerLink>
       </li>;
     })}</ul> : <p>אין ביטולים מצד לקוחות.</p>)}
+    {Boolean(panel?.reschedule_notices.length) && <>
+      <h3>התראות על שינויי תורים</h3>
+      <ul>{panel?.reschedule_notices.map(notice => {
+        const previousDay = notice.previous_start.slice(0, 10);
+        const newDay = notice.new_start.slice(0, 10);
+        return <li key={notice.notice_id}>לקוח שינה תור: מ{labelDay(previousDay)} בשעה <bdi>{timeOf(notice.previous_start)}</bdi>{' '}
+          ל{labelDay(newDay)} בשעה <bdi>{timeOf(notice.new_start)}</bdi>.{' '}
+          <OwnerLink base={base} target={'owner/appointments/' + notice.appointment_id + '?date=' + newDay}
+            navigate={navigate}>פרטי התור ששונה</OwnerLink>
+        </li>;
+      })}</ul>
+    </>}
     <button type="button" disabled={busy} onClick={() => setRefreshRequest(current => ({...current}))}>רענון התראות</button>
     {panel && <details>
       <summary>מדיניות ביטול ללקוחות</summary>
@@ -117,7 +134,7 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost, on
               setFeedback(undefined);
             }}/>
         </label>
-        <p>לדוגמה, 4 שעות מאפשרות לבטל עד ארבע שעות לפני התור, כולל בדיוק בגבול.</p>
+        <p>אותו סף חל גם על שינוי תור. לדוגמה, 4 שעות מאפשרות לבטל או לשנות עד ארבע שעות לפני התור, כולל בדיוק בגבול.</p>
         <button disabled={!canSave}>שמירת מדיניות ביטול</button>
         {pending && <p role="status">
           {pending.acknowledged ? 'השמירה אושרה.' : 'לא התקבל אישור לשמירה.'}{' '}

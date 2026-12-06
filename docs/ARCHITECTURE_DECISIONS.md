@@ -718,6 +718,16 @@ Validate the exact interval using booked duration, active compatible destination
 
 ---
 
+## ADR-053 — Conditional customer rescheduling with booked terms
+
+**Decision:** An authenticated customer may change only the day and time of their own future BOOKED appointment. Reuse the business cancellation cutoff number (default four hours, exact cutoff included, never at/after appointment start) but not the cancellation-only enable flag. The stored barber, items, prices, duration, notes and customer are immutable in this flow. Customers past the cutoff go through the business. Do not infer approval for repricing or a cross-staff move.
+
+- History exposes an advisory action and a customer-rescheduling-specific strong version token. The scoped day-slots read requires that token and uses the existing slot admission, deterministic free windows and booking policy. Unlike a new booking, it uses the stored duration and excludes only the owned appointment being moved. The original start is not offered as a target.
+- The confirmation accepts only an explicit true and a valid business-local start. The server revalidates role, tenant, session, CSRF, appointment ownership and version, the current policy, active barber/services, and target availability. In one serialized transaction, move the same row, advance its revision, and save one tenant-local owner notice with the old and new starts. No delete/re-create, separate hold or automatic retry. An ambiguous response reloads customer history.
+- The owner uses the existing cancellation-settings/notice poll, with a separate list bounded to 20 recent move events. A new event invalidates only the affected date/staff calendar view and reloads its authoritative first page without changing user-selected filters. The event table is adopted on authorized write without mutating the sealed fixture or boot behavior. No external delivery, waitlist actions or production rollout.
+
+---
+
 ## Architecture Principle — Complexity-Driven Structure
 
 The project does not introduce classes, files, abstractions, interfaces, or design patterns merely for stylistic or "professional-looking" structure.

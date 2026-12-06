@@ -896,3 +896,28 @@ def list_customer_cancellations(connection, business_id, limit):
            JOIN appointments AS a ON a.business_id = e.business_id AND a.id = e.appointment_id
            WHERE e.business_id = ? ORDER BY e.cancelled_at DESC, e.appointment_id DESC LIMIT ?""",
         (business_id, limit)).fetchall()]
+
+
+def move_customer_appointment(connection, business_id, customer_id, appointment_id, *, start, end, revision):
+    return connection.execute(
+        """UPDATE appointments SET start_datetime = ?, end_datetime = ?, updated_at = ?
+           WHERE business_id = ? AND customer_id = ? AND id = ? AND status = 'BOOKED'""",
+        (start, end, revision, business_id, customer_id, appointment_id)).rowcount == 1
+
+
+def record_customer_reschedule(connection, business_id, appointment_id, staff_id, previous_start, new_start):
+    connection.execute(
+        """INSERT INTO customer_reschedules(id, business_id, appointment_id, staff_id, previous_start, new_start)
+           SELECT COALESCE(MAX(id), 0) + 1, ?, ?, ?, ?, ? FROM customer_reschedules WHERE business_id = ?""",
+        (business_id, appointment_id, staff_id, previous_start, new_start, business_id))
+
+
+def list_customer_reschedules(connection, business_id, limit):
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'customer_reschedules'"
+    ).fetchone() is None:
+        return []
+    return [dict(row) for row in connection.execute(
+        """SELECT id AS notice_id, appointment_id, staff_id, previous_start, new_start
+           FROM customer_reschedules WHERE business_id = ? ORDER BY id DESC LIMIT ?""",
+        (business_id, limit)).fetchall()]

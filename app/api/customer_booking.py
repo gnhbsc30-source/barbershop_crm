@@ -1,6 +1,6 @@
 """Authenticated customer routes. No SQL or scheduling rules."""
 
-from datetime import date
+from datetime import date, datetime
 import re
 
 from fastapi import APIRouter, Depends, Request
@@ -9,10 +9,12 @@ from app.api.auth_dependencies import AuthHTTPError, SESSION_COOKIE, require_cus
 from app.api.booking_dependencies import appointment_if_match, execute_booking, positive_query, query_keys, require_customer_post, read_customer_body, search_owner
 from app.api.customer_booking_models import (
     SearchRequest, BookingRequest, SelectionRequest, CatalogResponse, StaffResponse,
-    SearchResponse, AppointmentView, HistoryResponse, CustomerCancellationRequest, request_contract,
+    SearchResponse, AppointmentView, HistoryResponse, CustomerCancellationRequest,
+    CustomerRescheduleRequest, RescheduleSlots, request_contract,
 )
 from app.core.slot_admission import SlotsBusy
 from app.services.available_slots import available_slots
+from app.services.customer_rescheduling import available_reschedule_slots, reschedule_customer_appointment
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
@@ -35,6 +37,25 @@ def staff(request: Request, context=Depends(require_customer)):
     return execute_booking(request, context, lambda service: service.staff(ids), response_model=StaffResponse)
 
 
+def booking_day(value):
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError()
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise AuthHTTPError(422, "INVALID_REQUEST") from None
+    return day
+
+
+def admit_slot_read(request, operation):
+    binding = request.app.state.auth_sessions.binding_for(request.cookies.get(SESSION_COOKIE))
+    try:
+        with request.app.state.slot_admission.admit(binding):
+            return operation()
+    except SlotsBusy:
+        raise AuthHTTPError(429, "AVAILABLE_SLOTS_BUSY", headers={"Retry-After": "1"}) from None
+
+
 @router.get("/available-slots")
 def daily_slots(request: Request, context=Depends(require_customer)):
     # The longest canonical query (20 signed-64-bit IDs) fits below this bound.
@@ -42,13 +63,7 @@ def daily_slots(request: Request, context=Depends(require_customer)):
         raise AuthHTTPError(422, "INVALID_REQUEST")
     query_keys(request, allowed=("date", "staff_id", "service_id"), repeated=("service_id",))
     query = request.query_params
-    value = query.get("date", "")
-    try:
-        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-            raise ValueError()
-        day = date.fromisoformat(value)
-    except ValueError:
-        raise AuthHTTPError(422, "INVALID_REQUEST") from None
+    day = booking_day(query.get("date", ""))
     values = query.getlist("service_id")
     staff = query.get("staff_id", "")
     if not 1 <= len(values) <= 20 or any(value.startswith("0") for value in [staff, *values]):
@@ -58,15 +73,9 @@ def daily_slots(request: Request, context=Depends(require_customer)):
         raise AuthHTTPError(422, "INVALID_REQUEST")
     staff_id = positive_query(staff)
 
-    def list_slots(customer):
-        binding = request.app.state.auth_sessions.binding_for(request.cookies.get(SESSION_COOKIE))
-        try:
-            with request.app.state.slot_admission.admit(binding):
-                return available_slots(customer, day, staff_id, ids)
-        except SlotsBusy:
-            raise AuthHTTPError(429, "AVAILABLE_SLOTS_BUSY", headers={"Retry-After": "1"}) from None
-
-    return execute_booking(request, context, list_slots, scheduling=True)
+    return execute_booking(request, context,
+        lambda customer: admit_slot_read(request, lambda: available_slots(customer, day, staff_id, ids)),
+        scheduling=True)
 
 
 @router.post("/booking-searches", response_model=SearchResponse, openapi_extra=request_contract(SearchRequest))
@@ -123,4 +132,29 @@ async def cancel(appointment_id: str, request: Request, context=Depends(require_
     await read_customer_body(request, CustomerCancellationRequest, unique_members=True)
     await run_in_threadpool(execute_booking, request, context,
                             lambda service: service.cancel(identifier, expected), True)
+    return Response(status_code=204)
+
+
+@router.get("/appointments/{appointment_id}/reschedule-slots", response_model=RescheduleSlots)
+def reschedule_slots(appointment_id: str, request: Request, context=Depends(require_customer)):
+    if len(request.scope["query_string"]) > 64:
+        raise AuthHTTPError(422, "INVALID_REQUEST")
+    query_keys(request, allowed=("date",))
+    identifier = positive_query(appointment_id)
+    day = booking_day(request.query_params.get("date", ""))
+    expected = appointment_if_match(request)
+    return execute_booking(request, context,
+        lambda service: admit_slot_read(request, lambda: available_reschedule_slots(service, identifier, expected, day)),
+        scheduling=True, response_model=RescheduleSlots)
+
+
+@router.post("/appointments/{appointment_id}/rescheduling", status_code=204,
+             openapi_extra=request_contract(CustomerRescheduleRequest))
+async def rescheduling(appointment_id: str, request: Request, context=Depends(require_customer_post)):
+    identifier = positive_query(appointment_id)
+    expected = appointment_if_match(request)
+    data = await read_customer_body(request, CustomerRescheduleRequest, unique_members=True)
+    await run_in_threadpool(execute_booking, request, context,
+        lambda service: reschedule_customer_appointment(service, identifier, expected,
+                                                       datetime.fromisoformat(data.start_datetime)), True)
     return Response(status_code=204)

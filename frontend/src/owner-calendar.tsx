@@ -8,6 +8,7 @@ import {resourceId} from './transport';
 import type {ResourceId} from './transport';
 import {OwnerLink} from './owner-navigation';
 import {OwnerCancellation} from './owner-cancellation';
+import type {RescheduleNotice} from './owner-cancellation';
 
 type Props = {
   slug: string; base: string; navigate: (target: string) => void; initialDay: string; today: string; csrf: string; onSessionLost: () => void;
@@ -21,7 +22,15 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
   const rememberCancellations = useCallback((ids: ResourceId[]) => {
     setCancelled(previous => ids.every(id => previous.has(id)) ? previous : new Set([...previous, ...ids]));
   }, []);
+  const [moves, setMoves] = useState<RescheduleNotice[]>([]);
   const next = validDay(date) ? shiftDay(date, range) : '';
+  // Invalidate affected cursor pages, rather than projecting an incomplete
+  // server row or carrying a cursor across a reorder of the schedule.
+  const move = moves.find(notice => (!staff || notice.staff_id === staff) &&
+    [notice.previous_start, notice.new_start].some(start => {
+      const day = start.slice(0, 10);
+      return date <= day && day < next;
+    }));
   const options = useOwnerRead<Options>(slug, catalogPath(), onSessionLost);
   return <section className="owner-panel" aria-labelledby="owner-calendar-title">
     <header className="owner-heading">
@@ -30,7 +39,7 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
         navigate={navigate}>קביעת תור חדש</OwnerLink>
     </header>
     <OwnerCancellation slug={slug} base={base} navigate={navigate} csrf={csrf} onSessionLost={onSessionLost}
-      onNotices={rememberCancellations}/>
+      onNotices={rememberCancellations} onMoves={setMoves}/>
     <div className="owner-controls">
       <label>תאריך ביומן<input type="date" value={date} onChange={event => setDate(event.target.value)}/></label>
       <label>טווח תצוגה<select value={range} onChange={event => setRange(Number(event.target.value))}><option value={1}>יום</option><option value={7}>שבעה ימים</option></select></label>
@@ -46,7 +55,7 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
     </div>
     {options.error !== undefined && <OwnerError message="לא ניתן לטעון את רשימת אנשי הצוות. אפשר להציג את היומן ללא סינון." retry={options.reload}/>}
     {validDay(next) ?
-      <CalendarResults key={[date, next, staff].join('|')} slug={slug} base={base} navigate={navigate} date={date}
+      <CalendarResults key={[date, next, staff, move?.notice_id].join('|')} slug={slug} base={base} navigate={navigate} date={date}
         end={next} staff={staff} cancelled={cancelled} onSessionLost={onSessionLost}/>
       : <p role="status">בחרו תאריך תקין להצגת התורים.</p>}
   </section>;
