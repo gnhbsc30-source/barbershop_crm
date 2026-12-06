@@ -1,0 +1,70 @@
+"""Run every local quality gate and reject skipped or missing test suites."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ("browser_web_foundation", "test_chromium_through_supported_launcher")
+
+
+def validate_report(path: Path, required: tuple[str, str] | None = None) -> int:
+    """Validate actual JUnit test cases, not only pytest's success exit status."""
+    cases = list(ElementTree.parse(path).iter("testcase"))
+    if not cases:
+        raise ValueError("No tests ran")
+    bad = [
+        f"{case.get('classname')}.{case.get('name')}"
+        for case in cases
+        if any(case.find(status) is not None for status in ("skipped", "failure", "error"))
+    ]
+    if bad:
+        raise ValueError("Tests did not pass: " + ", ".join(bad))
+    if required and not any(
+        (case.get("classname", "").split(".")[-1], case.get("name")) == required for case in cases
+    ):
+        raise ValueError("Required real loopback launcher test did not run")
+    return len(cases)
+
+
+def main() -> int:
+    env = {**os.environ, "TZ": "Asia/Jerusalem"}
+    env.pop("PYTEST_ADDOPTS", None)
+
+    def run(*args: str) -> None:
+        subprocess.run(args, cwd=ROOT, env=env, check=True)
+
+    def pytest_suite(report: Path, *files: str) -> None:
+        run(sys.executable, "-m", "pytest", "-q", "--strict-config", "--strict-markers",
+            f"--junitxml={report}", *files)
+
+    try:
+        browser_files = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").glob("browser_*.py"))
+        if not browser_files:
+            raise ValueError("No browser test files found")
+        with TemporaryDirectory(prefix="barbershop-quality-") as directory:
+            server_report, browser_report = (Path(directory) / f"{suite}.xml" for suite in ("server", "browser"))
+            print("== Python: unit and integration tests ==", flush=True)
+            pytest_suite(server_report)
+            server_count = validate_report(server_report)
+
+            for task in ("check", "test", "build"):
+                print(f"== Frontend: {task} ==", flush=True)
+                run("npm", "--prefix", "frontend", "run", task)
+
+            print("== Chromium: browser and real loopback launcher tests ==", flush=True)
+            pytest_suite(browser_report, *browser_files)
+            browser_count = validate_report(browser_report, required=LAUNCHER)
+            print(f"Quality gate passed: {server_count} Python and {browser_count} Chromium tests, "
+                  "plus frontend tests, TypeScript and build; no pytest skips.", flush=True)
+        return 0
+    except (OSError, subprocess.CalledProcessError, ValueError, ElementTree.ParseError) as error:
+        print(f"Quality gate failed: {error}", file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
