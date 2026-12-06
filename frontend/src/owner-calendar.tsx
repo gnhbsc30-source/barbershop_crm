@@ -70,7 +70,7 @@ function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}
       ? {element: node, row: node.closest<HTMLElement>('[data-appointment-id]')?.dataset.appointmentId}
       : null;
   }, []);
-  const {pages, error, busy, more, refresh} = useOwnerCalendarData(slug, path, onSessionLost, captureFocus);
+  const {pages, freshnessError, paginationError, busy, more, refresh} = useOwnerCalendarData(slug, path, onSessionLost, captureFocus);
 
   useLayoutEffect(() => {
     const previous = focus.current;
@@ -100,8 +100,8 @@ function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}
   return <>
     <h3 ref={heading} tabIndex={-1}>{labelDay(date)}{end !== shiftDay(date, 1) && <> עד {labelDay(shiftDay(end, -1))}</>}</h3>
     <div ref={content}>
-    {error && <OwnerError message={error} retry={!pages.length ? refresh : undefined}/>}
-    {!pages.length ? (!error && <p role="status">טוענים את התורים…</p>) : <>
+    {freshnessError && <OwnerError message={freshnessError} retry={!pages.length ? refresh : undefined}/>}
+    {!pages.length ? (!freshnessError && <p role="status">טוענים את התורים…</p>) : <>
         <p role="status">{entries.size ? `מוצגים ${entries.size} תורים.` : 'אין תורים בטווח שנבחר.'}</p>
         {[...groups].map(([day, appointments]) => <section key={day}>
           {groups.size > 1 && <h4>{labelDay(day)}</h4>}
@@ -119,6 +119,7 @@ function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}
           <button type="button" disabled={busy} onClick={refresh}>רענון יומן</button>
           {tail?.next_cursor && <button type="button" disabled={busy} onClick={more}>טעינת תורים נוספים</button>}
         </div>
+        {paginationError && <OwnerError message={paginationError}/>}
       </>}
     </div>
   </>;

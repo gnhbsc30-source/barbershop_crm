@@ -12,7 +12,8 @@ const refreshInterval = 30_000;
 // with a new first page. The component is scoped to one date/staff query.
 export function useOwnerCalendarData(slug: string, path: string, onSessionLost: () => void, beforeUpdate: () => void) {
   const [pages, setPages] = useState<CalendarPage[]>([]);
-  const [error, setError] = useState('');
+  const [freshnessError, setFreshnessError] = useState('');
+  const [paginationError, setPaginationError] = useState('');
   const [busy, setBusy] = useState(false);
   const latest = useRef<CalendarPage[]>([]);
   const active = useRef<{mode: ReadMode; controller: AbortController} | null>(null);
@@ -28,10 +29,8 @@ export function useOwnerCalendarData(slug: string, path: string, onSessionLost: 
     const controller = new AbortController();
     const {signal} = controller;
     active.current = {mode, controller};
-    if (mode !== 'auto') {
-      setBusy(true);
-      setError('');
-    }
+    if (mode !== 'auto') setBusy(true);
+    if (mode === 'more') setPaginationError('');
     try {
       const depth = mode === 'auto' ? Math.max(1, previous.length) : 1;
       const next: CalendarPage[] = mode === 'more' ? [...previous] : [];
@@ -46,13 +45,16 @@ export function useOwnerCalendarData(slug: string, path: string, onSessionLost: 
       beforeUpdate();
       latest.current = next;
       setPages(next);
-      setError('');
+      setPaginationError('');
+      // A successful continuation does not verify the pages already shown.
+      if (mode !== 'more') setFreshnessError('');
     } catch (failure) {
       if (signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 401) onSessionLost();
-      else setError(ownerError(failure, mode === 'more' ? 'לא ניתן לטעון תורים נוספים.'
-        : previous.length ? 'לא ניתן לעדכן את היומן כרגע. מוצגים התורים מהטעינה האחרונה.'
-          : 'לא ניתן לטעון את היומן.'));
+      else if (mode === 'more') setPaginationError(ownerError(failure, 'לא ניתן לטעון תורים נוספים.'));
+      else setFreshnessError(ownerError(failure, previous.length
+        ? 'לא ניתן לעדכן את היומן כרגע. מוצגים התורים מהטעינה האחרונה.'
+        : 'לא ניתן לטעון את היומן.'));
     } finally {
       if (active.current?.controller === controller) {
         active.current = null;
@@ -82,5 +84,5 @@ export function useOwnerCalendarData(slug: string, path: string, onSessionLost: 
     };
   }, [read]);
 
-  return {pages, error, busy, more: () => void read('more'), refresh: () => void read('manual')};
+  return {pages, freshnessError, paginationError, busy, more: () => void read('more'), refresh: () => void read('manual')};
 }

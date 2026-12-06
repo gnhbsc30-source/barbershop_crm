@@ -560,7 +560,8 @@ def test_customer_reschedule_conflict_and_lost_response_refresh_both_views(two_b
             chromium.close()
 
 
-@pytest.mark.parametrize("burst", [None, "move", "cancel"], ids=["overnight", "move-overflow", "cancel-overflow"])
+@pytest.mark.parametrize("burst", [None, "move", "cancel", "paging"],
+                         ids=["overnight", "move-overflow", "cancel-overflow", "stale-pagination"])
 def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses, monkeypatch, burst):
     from contextlib import closing
     from playwright.sync_api import expect, sync_playwright
@@ -579,12 +580,18 @@ def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses
     monkeypatch.setattr(appointments, "datetime", SchedulingClock)
     monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: local_now)
     monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    fail_first_page = False
     with browser() as client, sync_playwright() as playwright:
         app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
         with closing(database.open_development_database(path)) as db, database.transaction(db):
             identifier = repositories.create_appointment(
                 db, 1, 1, 1, "2027-01-05T23:45:00", "2027-01-06T00:30:00",
                 items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+            if burst == "paging":
+                repositories.create_appointment(
+                    db, 1, 1, 1, "2027-01-06T14:00:00", "2027-01-06T14:45:00", status="COMPLETED",
+                    items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
 
         chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
         try:
@@ -595,6 +602,11 @@ def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses
                     route.abort()
                     return
                 target = url.path + (f"?{url.query}" if url.query else "")
+                if burst == "paging" and url.path == "/api/v1/owner/appointments" and request.method == "GET":
+                    target = target.replace("limit=50", "limit=1")
+                    if fail_first_page and "cursor=" not in url.query:
+                        route.abort("failed")
+                        return
                 response = client.request(request.method, target, headers=request.all_headers(),
                                           content=request.post_data_buffer, follow_redirects=False)
                 client.cookies.clear()
@@ -621,14 +633,14 @@ def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses
             outside.focus()
             expect(outside).to_be_focused()
 
-            if burst:
+            if burst in ("move", "cancel"):
                 # Simulate a second tab being hidden while the appointment changes.
                 other_owner_tab.evaluate("""() => {
                     Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'});
                     document.dispatchEvent(new Event('visibilitychange'));
                 }""")
             customer = signed_in("CUSTOMER", "appointments")
-            if burst == "cancel":
+            if burst in ("cancel", "paging"):
                 customer.get_by_role("button", name="ביטול תור", exact=True).click()
                 customer.get_by_role("button", name="אישור ביטול תור").click()
                 expect(customer.get_by_text("התור בוטל.", exact=False)).to_be_visible()
@@ -639,6 +651,22 @@ def test_calendar_refreshes_overnight_rows_with_or_without_notice(two_businesses
                 customer.get_by_role("button", name="לבדיקת המועד החדש").click()
                 customer.get_by_role("button", name="אישור שינוי תור").click()
                 expect(customer.get_by_text("מועד התור שונה.", exact=False)).to_be_visible()
+
+            if burst == "paging":
+                fail_first_page = True
+                owner.clock.run_for(30_010)
+                warning = owner.get_by_role("alert").filter(has_text="מוצגים התורים מהטעינה האחרונה")
+                expect(warning).to_be_visible()
+                owner.get_by_role("button", name="טעינת תורים נוספים").click()
+                expect(owner.locator(".owner-agenda li")).to_have_count(2)
+                cancelled_row = owner.locator(row_link).locator("xpath=ancestor::li[1]")
+                expect(cancelled_row.locator(".owner-state")).to_have_text("נקבע")
+                expect(warning).to_be_visible()
+                fail_first_page = False
+                owner.get_by_role("button", name="רענון יומן").click()
+                expect(cancelled_row.locator(".owner-state")).to_have_text("בוטל")
+                expect(warning).to_have_count(0)
+                return
 
             if burst:
                 # The only notice relevant to the selected view falls out of
