@@ -141,7 +141,9 @@ class RescheduleNotice(StrictModel):
     appointment_id: PositiveID
     staff_id: PositiveID
     previous_start: str
+    previous_end: str
     new_start: str
+    new_end: str
 
 
 class OwnerCancellationSettings(StrictModel):

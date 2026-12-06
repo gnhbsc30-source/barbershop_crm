@@ -91,5 +91,7 @@ def reschedule_customer_appointment(customer, appointment_id, expected_version, 
         if not repositories.move_customer_appointment(connection, business_id, customer_id, appointment_id,
                                                        start=new_start.isoformat(), end=new_end.isoformat(), revision=revision):
             raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
-        repositories.record_customer_reschedule(connection, business_id, appointment_id, row["staff_id"],
-                                                row["start_datetime"], new_start.isoformat())
+        repositories.record_customer_reschedule(
+            connection, business_id, appointment_id, row["staff_id"],
+            previous_start=row["start_datetime"], previous_end=row["end_datetime"],
+            new_start=new_start.isoformat(), new_end=new_end.isoformat())

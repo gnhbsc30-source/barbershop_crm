@@ -7,7 +7,8 @@ import {OwnerLink} from './owner-navigation';
 import type {ResourceId} from './transport';
 
 export type RescheduleNotice = {
-  notice_id: ResourceId; appointment_id: ResourceId; staff_id: ResourceId; previous_start: string; new_start: string;
+  notice_id: ResourceId; appointment_id: ResourceId; staff_id: ResourceId;
+  previous_start: string; previous_end: string; new_start: string; new_end: string;
 };
 type Panel = {cutoff_hours: number; enabled: boolean; reschedule_notices: RescheduleNotice[]; notices: {
   appointment_id: ResourceId; start_datetime: string; cancelled_at: string;

@@ -541,15 +541,97 @@ def test_customer_reschedule_conflict_and_lost_response_refresh_both_views(two_b
             expect(customer.locator("article").filter(has_text="04/01/2027 · 13:00")).to_have_count(0)
             assert actual_writes == [409, 204]
 
+            row.get_by_role("link").focus()
             owner.clock.run_for(30_010)
             expect(owner.get_by_role("link", name="פרטי התור ששונה")).to_have_count(1)
             notice = owner.get_by_text("לקוח שינה תור:", exact=False)
             expect(notice).to_contain_text("13:00")
             expect(notice).to_contain_text("14:00")
             expect(row).to_contain_text("14:00–14:45")
+            expect(row.get_by_role("link")).to_be_focused()
             expect(owner.get_by_label("סינון צוות")).to_have_value("1")
             expect(owner.get_by_label("טווח תצוגה")).to_have_value("7")
             assert customer.evaluate("document.documentElement.scrollWidth === innerWidth")
             assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
+        finally:
+            chromium.close()
+
+
+def test_rescheduling_an_overnight_row_invalidates_its_end_day_preserving_focus(two_businesses, monkeypatch):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database, repositories
+    from app.services import customer_cancellation
+
+    path, codes = two_businesses
+    local_now = datetime(2027, 1, 4, 9)
+    utc_now = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return utc_now.astimezone(tz) if tz else local_now
+
+    monkeypatch.setattr(appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: local_now)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: utc_now)
+        with closing(database.open_development_database(path)) as db, database.transaction(db):
+            identifier = repositories.create_appointment(
+                db, 1, 1, 1, "2027-01-05T23:45:00", "2027-01-06T00:30:00",
+                items=[{"service_id": 1, "service_name": "Haircut", "duration_minutes": 45, "price": 80.0}])
+
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            def relay(route):
+                request = route.request
+                url = urlsplit(request.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                target = url.path + (f"?{url.query}" if url.query else "")
+                response = client.request(request.method, target, headers=request.all_headers(),
+                                          content=request.post_data_buffer, follow_redirects=False)
+                client.cookies.clear()
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            def signed_in(role, route):
+                page = chromium.new_page(viewport={"width": 320, "height": 800})
+                page.clock.install(time=utc_now)
+                page.route("**/*", relay)
+                page.goto(DEVELOPMENT_ORIGIN + "/b/first/" + route)
+                page.get_by_label("קוד גישה").fill(codes[role])
+                page.get_by_role("button", name="כניסה", exact=True).click()
+                return page
+
+            row_link = f'.owner-agenda a[href="/b/first/owner/appointments/{identifier}?date=2027-01-06"]'
+            owner = signed_in("OWNER", "owner/calendar")
+            other_owner_tab = signed_in("OWNER", "owner/calendar")
+            for page in (owner, other_owner_tab):
+                page.get_by_label("תאריך ביומן").fill("2027-01-06")
+                page.get_by_label("סינון צוות").select_option("1")
+                expect(page.locator(row_link)).to_be_visible()
+            owner.locator(row_link).focus()
+            outside = other_owner_tab.get_by_label("סינון צוות")
+            outside.focus()
+            expect(outside).to_be_focused()
+
+            customer = signed_in("CUSTOMER", "appointments")
+            customer.get_by_role("button", name="שינוי תור", exact=True).click()
+            customer.get_by_label("תאריך חדש").fill("2027-01-07")
+            customer.get_by_label("שעה חדשה").select_option("2027-01-07T14:00:00")
+            customer.get_by_role("button", name="לבדיקת המועד החדש").click()
+            customer.get_by_role("button", name="אישור שינוי תור").click()
+            expect(customer.get_by_text("מועד התור שונה.", exact=False)).to_be_visible()
+
+            for page in (owner, other_owner_tab):
+                page.clock.run_for(30_010)
+                expect(page.get_by_role("link", name="פרטי התור ששונה")).to_have_count(1)
+                expect(page.locator(row_link)).to_have_count(0)
+                expect(page.get_by_text("אין תורים בטווח שנבחר.")).to_be_visible()
+                expect(page.get_by_label("סינון צוות")).to_have_value("1")
+            expect(owner.get_by_role("heading", name="יום רביעי, 6 בינואר 2027")).to_be_focused()
+            expect(outside).to_be_focused()
         finally:
             chromium.close()

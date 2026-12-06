@@ -68,7 +68,8 @@ def test_move_releases_old_time_keeps_booked_terms_and_records_one_notice(client
     headers_for(client, http_data, "OWNER")
     notices = client.get(PANEL).json()["reschedule_notices"]
     assert notices == [{"notice_id": 1, "appointment_id": identifier, "staff_id": 1,
-                        "previous_start": START, "new_start": TARGET}]
+                        "previous_start": START, "previous_end": END,
+                        "new_start": TARGET, "new_end": "2027-01-04T14:45:00"}]
 
 
 def test_after_stale_listing_occupied_destination_leaves_original_unchanged(client, http_data, signed_in):
@@ -172,7 +173,8 @@ def test_old_time_can_be_booked_and_notices_are_private_across_shops(client, htt
     other = insert(path, customer_id=2, business_id=2, staff_id=3, service_id=3)
     with closing(database.open_development_database(path)) as connection, database.transaction(connection):
         database.ensure_customer_reschedules(connection)
-        repositories.record_customer_reschedule(connection, 2, other, 3, START, TARGET)
+        repositories.record_customer_reschedule(connection, 2, other, 3, previous_start=START, previous_end=END,
+                                                new_start=TARGET, new_end="2027-01-04T14:45:00")
 
     owned_version = inspect_history(client, own)["rescheduling"]["version"]
     assert slots(client, other, owned_version).status_code == 404
