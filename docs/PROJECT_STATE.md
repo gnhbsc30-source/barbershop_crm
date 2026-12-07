@@ -5,15 +5,21 @@
 
 ## 1. Current Phase
 
-**Phase:** Two-sided local development MVP → CUSTOMER self-rescheduling
+**Phase:** Two-sided local development MVP → OWNER setup and first booking
 
-**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery was independently reviewed and merged through PR #10 (merge commit `3ce7a2599b3b501806175c4faaa55d3369529889`). OWNER cancellation and attendance were independently reviewed and merged through PR #11 (merge commit `092001c9129b05e47a0fe1f9b9befbf8d85413aa`). CUSTOMER ranked alternatives were independently reviewed and merged through PR #12 (merge commit `a7bc046a3f10f9cd377bc8df7298d209580b6895`). CUSTOMER self-cancellation was independently reviewed and merged through PR #13 (merge commit `bf41a4345ee89ff80dde1588be922964d5826c03`). CUSTOMER self-rescheduling was independently reviewed and merged through PR #14 (merge commit `3b8f9c6901ec7f5da174a668c888469588aa0c8c`). The quality gate is the current milestone; no product or deployment changes are in scope.
+**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery was independently reviewed and merged through PR #10 (merge commit `3ce7a2599b3b501806175c4faaa55d3369529889`). OWNER cancellation and attendance were independently reviewed and merged through PR #11 (merge commit `092001c9129b05e47a0fe1f9b9befbf8d85413aa`). CUSTOMER ranked alternatives were independently reviewed and merged through PR #12 (merge commit `a7bc046a3f10f9cd377bc8df7298d209580b6895`). CUSTOMER self-cancellation was independently reviewed and merged through PR #13 (merge commit `bf41a4345ee89ff80dde1588be922964d5826c03`). CUSTOMER self-rescheduling was independently reviewed and merged through PR #14 (merge commit `3b8f9c6901ec7f5da174a668c888469588aa0c8c`). The quality gate merged through PR #15 (merge commit `cdde124ddf7164dc0803b51c807f7fd2c398118b`); GitHub now requires its full-suite check on `main`. The current milestone is functional OWNER setup for a pre-provisioned tenant, with no deployment or visual redesign.
 
-**Main regression baseline:** **692 Python, 11 frontend and 18 Chromium tests passed** for merged CUSTOMER self-rescheduling.
+**Main regression baseline:** **704 Python, 11 frontend and 18 Chromium tests passed** for merged PR #15.
 
-**Next steps:** Verify the current quality gate from a clean checkout and through GitHub Actions. Enforce the successful check on `main` only after its separate approval. Do not merge, deploy, or start the next milestone without explicit approval.
+**Next steps:** Verify OWNER setup and first booking through the supported launcher and its restarts, then obtain independent review and explicit merge approval. Stop before any visual design and ask Aminadav to choose the design direction. Do not deploy or start the next milestone without explicit approval.
 
 **STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
+
+### OWNER setup and first-booking checkpoint
+
+- Owner-only setup for an already provisioned local tenant. The draft covers business display name and phone, team, services and assignments, weekly hours, breaks, and one-time business/staff blocks. The current booking window and cancellation/reschedule policy are preserved; the existing cancellation settings control remains the place to change the cutoff.
+- A server revision protects saved drafts. Publication is explicit, validates a usable slot through the existing engine, checks for newly out-of-hours booked appointments, and applies all changes as one transaction without rewriting booked items. Keep the draft for correction if validation fails.
+- Opt in a dedicated synthetic first-opening slug through `BARBERSHOP_DEV_SETUP_SLUG`; other tenants retain prior booking behavior. Prior to first opening, all new CUSTOMER booking entry points share the server restriction; history and operations on existing appointments do not lose access. The saved draft persists first-opening state across restarts. No registration, login provisioning for staff, visual redesign or deployment.
 
 ### CUSTOMER self-rescheduling checkpoint
 

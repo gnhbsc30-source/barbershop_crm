@@ -57,6 +57,7 @@ function useCustomerRead<T>(slug: string, path: string, onSessionLost: () => voi
         const message = code === 'BOOKING_WINDOW_EXCEEDED' || code === 'PAST_DATETIME'
           ? 'התאריך מחוץ לטווח ההזמנות.'
           : code === 'AVAILABLE_SLOTS_BUSY' ? 'חיפוש השעות עמוס כרגע. אפשר לרענן בעוד רגע.'
+          : code === 'CUSTOMER_BOOKING_NOT_OPEN' ? 'המספרה עדיין לא פתחה את ההזמנות ללקוחות.'
           : 'לא ניתן לטעון את המידע.';
         setResult({revision, load: {status: 'error', message}});
       },

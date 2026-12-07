@@ -17,6 +17,7 @@ from app.services.appointments import AppointmentBookingError
 from app.services.alternative_selection import AlternativeSelectionError
 from app.services.booking_confirmation import BookingConfigurationError
 from app.services.customer_booking import CustomerBooking
+from app.services.owner_setup import customer_booking_open
 from pydantic import ValidationError
 
 
@@ -82,7 +83,7 @@ def search_owner(request, context):
     return SearchOwner(principal.subject, principal.business_id, principal.customer_id, binding)
 
 
-def execute_booking(request, context, operation, scheduling=False, response_model=None):
+def execute_booking(request, context, operation, scheduling=False, response_model=None, *, new_booking=False):
     try:
         fresh = require_authenticated_session(request)
         require_customer(fresh)
@@ -90,6 +91,10 @@ def execute_booking(request, context, operation, scheduling=False, response_mode
             raise AuthHTTPError(401, "UNAUTHENTICATED", clear_cookie=True)
         with closing(database.open_development_database(request.app.state.auth_database_path)) as connection:
             check_tenant_header(request, connection, fresh.principal)
+            if new_booking and not customer_booking_open(
+                connection, fresh.principal.business_id, getattr(request.app.state, "setup_business_id", None)
+            ):
+                raise AuthHTTPError(409, "CUSTOMER_BOOKING_NOT_OPEN")
             if scheduling:
                 from app.db.repositories import get_booking_business
                 business = get_booking_business(connection, fresh.principal.business_id)

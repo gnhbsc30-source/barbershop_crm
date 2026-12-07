@@ -297,6 +297,9 @@ def test_chromium_through_supported_launcher(two_businesses):
     from playwright.sync_api import expect, sync_playwright
 
     with socket.socket() as probe:
+        # Match the launcher's address reuse so an earlier browser case's
+        # closed connections do not look like a live listener.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind(("127.0.0.1", 8000))
         except OSError:

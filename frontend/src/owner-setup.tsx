@@ -1,0 +1,185 @@
+import {useEffect, useRef, useState} from 'react';
+import type {FormEvent} from 'react';
+import {ApiError} from './api';
+import {ownerRequest} from './owner-api';
+
+type Span = {day: number; start: string; end: string};
+type Staff = {key: string; name: string; active: boolean; hours: Span[]; breaks: Span[]};
+type Service = {key: string; name: string; active: boolean; duration: number; cents: number; staff: string[]};
+type Block = {staff: string | null; reason: string; start: string; end: string};
+type Configuration = {name: string; phone: string; hours: Span[]; staff: Staff[]; services: Service[]; blocks: Block[]};
+type Setup = {revision: number; configuration: Configuration; open: boolean;
+  policy: {booking_window_months: number; cancellation_cutoff_hours: number; allow_customer_cancel: number; allow_customer_reschedule: number}};
+const days = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+const newKey = () => 'new-' + window.crypto.randomUUID().replaceAll('-', '');
+const update = <T,>(rows: T[], index: number, value: T) => rows.map((row, i) => i === index ? value : row);
+
+function Spans({title, value, onChange, weekly = false}: {
+  title: string; value: Span[]; onChange: (v: Span[]) => void; weekly?: boolean;
+}) {
+  return <fieldset><legend>{title}</legend>
+    {value.map((span, i) => <fieldset key={i}><legend>{title} {i + 1}</legend>
+      <label>יום <select aria-label="יום" value={span.day} onChange={e => onChange(update(value, i, {...span, day: Number(e.target.value)}))}>
+        {days.map((day, index) => <option key={day} value={index} disabled={weekly && value.some((row, at) => row.day === index && at !== i)}>{day}</option>)}
+      </select></label>
+      <label>משעה <input type="time" required value={span.start} onChange={e => onChange(update(value, i, {...span, start: e.target.value}))}/></label>
+      <label>עד שעה <input type="time" required value={span.end} onChange={e => onChange(update(value, i, {...span, end: e.target.value}))}/></label>
+      <button type="button" onClick={() => onChange(value.filter((_, index) => index !== i))}>הסרת שורה {i + 1}</button>
+    </fieldset>)}
+    <button type="button" disabled={value.length >= (weekly ? 7 : 21)} onClick={() => {
+      const freeDay = days.findIndex((_, index) => !value.some(row => row.day === index));
+      onChange([...value, {day: weekly ? freeDay : 0, start: weekly ? '09:00' : '12:00', end: weekly ? '17:00' : '12:30'}]);
+    }}>הוספה ל{title}</button>
+  </fieldset>;
+}
+
+function SetupNotice({error}: {error: {code:string; conflicts:string[]}}) {
+  const display: Record<string, string> = {
+    SETUP_REVISION_CHANGED: 'ההגדרות השתנו בחלון אחר. פתחו מחדש לפני שמירה כדי שלא לדרוס אותן.',
+    SETUP_NAME_AND_PHONE_REQUIRED: 'לפני פתיחת הזמנות יש להזין שם וטלפון של המספרה.',
+    SETUP_NO_BOOKABLE_TIME: 'לא נמצאה שעה זמינה. בדקו שעות, שיבוץ ספר לשירות, הפסקות וחסימות.',
+    SETUP_SCHEDULE_CONFLICT: 'ההגדרות החדשות מתנגשות עם תור קיים. עריכת השעות לא הופעלה והתורים לא השתנו.',
+    SETUP_UNKNOWN_OR_MISSING_RECORD: 'אחד הספרים או השירותים אינו תואם לטיוטה הנוכחית. פתחו מחדש.',
+    INVALID_REQUEST: 'בדקו שערכי הטופס מלאים ותקינים, ושהשמות והשעות אינם מופיעים פעמיים.',
+    REQUEST_TOO_LARGE: 'הטיוטה גדולה מהמגבלה של סביבת הפיתוח.',
+    SETUP_REVIEW_LIMIT: 'היומן גדול מדי לאימות בטוח של השינוי בסביבת הדמו.',
+  };
+  return <div role="alert"><p>{display[error.code] ?? 'לא ניתן לאמת את הפעולה. פתחו את המסך מחדש כדי לבדוק מה נשמר.'}</p>
+    {error.conflicts.length > 0 && <ul>{error.conflicts.map((time, i) =>
+      <li key={i}><bdi>{time.slice(0, 16).replace('T', ' ')}</bdi></li>)}</ul>}
+  </div>;
+}
+
+export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
+  slug: string; csrf: string; onSessionLost: () => void; onPublished: (name: string) => void;
+}) {
+  const [setup, setSetup] = useState<Setup>();
+  const [value, setValue] = useState<Configuration>();
+  const [dirty, setDirty] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState<{code:string; conflicts:string[]}>();
+  const operation = useRef<AbortController | null>(null);
+
+  function report(failure: unknown, request: AbortController) {
+    if (request.signal.aborted) return;
+    if (failure instanceof ApiError && (failure.status === 401 || failure.message === 'CSRF_FAILED')) {
+      onSessionLost(); return;
+    }
+    setError(failure instanceof ApiError ? {code:failure.message, conflicts:failure.conflicts} : {code:'NETWORK', conflicts:[]});
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    ownerRequest<Setup>(slug, '/setup', controller.signal).then(({value: result}) => {
+      if (!controller.signal.aborted) {setSetup(result); setValue(result.configuration);}
+    }).catch(failure => report(failure, controller));
+    return () => {controller.abort(); operation.current?.abort();};
+  // The protected screen remounts for a session or tenant change.
+  }, [slug, csrf, onSessionLost]);
+  const change = (next: Configuration) => {
+    setValue(next); setDirty(true); setConfirm(false); setNotice(''); setError(undefined);
+  };
+
+  async function write(action: 'draft' | 'publish') {
+    if (!setup || !value || operation.current) return;
+    if (action === 'publish' && (!confirm || dirty || setup.revision === 0)) return;
+    if (action === 'draft' && value.services.some(row => !Number.isSafeInteger(row.cents))) {
+      setError({code:'INVALID_REQUEST',conflicts:[]}); return;
+    }
+    const request = new AbortController();
+    operation.current = request;
+    setBusy(true); setError(undefined); setNotice('');
+    try {
+      const {value: result} = await ownerRequest<Setup>(slug, action === 'draft' ? '/setup' : '/setup/publish', request.signal,
+        action === 'draft' ? {method:'PATCH',csrf,payload:{revision:setup.revision,configuration:value}}
+          : {method:'POST',csrf,payload:{revision:setup.revision,confirm:true}});
+      if (request.signal.aborted) return;
+      setValue(result.configuration); setSetup(result); setDirty(false); setConfirm(false);
+      if (action === 'publish') onPublished(result.configuration.name);
+      setNotice(action === 'draft' ? 'הטיוטה נשמרה. הזמינות ללקוחות לא השתנתה.' : 'ההגדרות הופעלו והזמנת תורים פתוחה.');
+    } catch (failure) {report(failure, request);}
+    finally {
+      if (operation.current === request) operation.current = null;
+      if (!request.signal.aborted) setBusy(false);
+    }
+  }
+  return <section className="owner-setup owner-panel">
+    <h2>הגדרות המספרה</h2>
+    {error && <SetupNotice error={error}/>}
+    {notice && <p role="status">{notice}</p>}
+    {!value || !setup ? !error && <p role="status">טוענים הגדרות…</p> : <>
+      <p>{setup.open ? 'קבלת תורים פתוחה. שינויים בטיוטה אינם משנים את הזמינות עד להפעלה.' : 'המספרה עדיין לא פתוחה לקבלת תורים.'}</p>
+      <form onSubmit={(event: FormEvent) => {event.preventDefault(); void write('draft');}}>
+        <fieldset disabled={busy}><legend>הקמה וניהול</legend>
+          <label>שם המספרה <input value={value.name} maxLength={120} onChange={e => change({...value,name:e.target.value})}/></label>
+          <label>טלפון המספרה <input value={value.phone} dir="ltr" type="tel" maxLength={24} onChange={e => change({...value,phone:e.target.value})}/></label>
+          <Spans title="שעות העסק" weekly value={value.hours} onChange={hours => change({...value,hours})}/>
+          <fieldset><legend>צוות</legend>
+            {value.staff.map((row,i) => {
+              const edit = (next: Staff) => change({...value,staff:update(value.staff,i,next)});
+              return <fieldset key={row.key}><legend>ספר {i+1}</legend>
+                <label>שם הספר <input required value={row.name} maxLength={120} onChange={e => edit({...row,name:e.target.value})}/></label>
+                <label><input type="checkbox" checked={row.active} onChange={e => edit({...row,active:e.target.checked})}/> ספר פעיל להזמנות</label>
+                <button type="button" onClick={() => edit({...row,hours:value.hours.map(hour => ({...hour}))})}>העתקת שעות העסק לספר זה</button>
+                <Spans title="שעות הספר" weekly value={row.hours} onChange={hours => edit({...row,hours})}/>
+                <Spans title="הפסקות הספר" value={row.breaks} onChange={breaks => edit({...row,breaks})}/>
+                {row.key.startsWith('new-') && <button type="button" onClick={() => change({...value,
+                  staff:value.staff.filter(v => v.key !== row.key), services:value.services.map(s => ({...s,staff:s.staff.filter(id => id !== row.key)})),
+                  blocks:value.blocks.filter(b => b.staff !== row.key)})}>הסרת ספר חדש</button>}
+              </fieldset>;
+            })}
+            <button type="button" disabled={value.staff.length>=12} onClick={() => change({...value,
+              staff:[...value.staff,{key:newKey(),name:'',active:true,hours:value.hours.map(row => ({...row})),breaks:[]}]})}>הוספת ספר</button>
+          </fieldset>
+          <fieldset><legend>שירותים</legend>
+            {value.services.map((row,i) => {
+              const edit = (next: Service) => change({...value,services:update(value.services,i,next)});
+              return <fieldset key={row.key}><legend>שירות {i+1}</legend>
+                <label>שם השירות <input required value={row.name} maxLength={120} onChange={e => edit({...row,name:e.target.value})}/></label>
+                <label>משך בדקות <input required type="number" min="1" max="720" value={Number.isNaN(row.duration) ? '' : row.duration}
+                  onChange={e => edit({...row,duration:e.currentTarget.valueAsNumber})}/></label>
+                <label>מחיר בשקלים <input required type="number" min="0" max="100000" step="0.01" value={Number.isNaN(row.cents) ? '' : row.cents/100}
+                  onChange={e => edit({...row,cents:Math.round(e.currentTarget.valueAsNumber*100)})}/></label>
+                <label><input type="checkbox" checked={row.active} onChange={e => edit({...row,active:e.target.checked})}/> שירות פעיל</label>
+                <fieldset><legend>ספרים שנותנים את השירות</legend>{value.staff.map((member,index) =>
+                  <label key={member.key}><input type="checkbox" checked={row.staff.includes(member.key)} onChange={e => edit({...row,
+                    staff:e.target.checked ? [...row.staff,member.key] : row.staff.filter(id => id !== member.key)})}/>{member.name || 'ספר '+(index+1)}</label>)}
+                </fieldset>
+                {row.key.startsWith('new-') && <button type="button" onClick={() => change({...value,services:value.services.filter(item => item.key !== row.key)})}>הסרת שירות חדש</button>}
+              </fieldset>;
+            })}
+            <button type="button" disabled={value.services.length>=20} onClick={() => change({...value,
+              services:[...value.services,{key:newKey(),name:'',cents:0,duration:30,active:true,staff:[]}]})}>הוספת שירות</button>
+          </fieldset>
+          <fieldset><legend>ימי חופש וחסימות</legend>
+            {value.blocks.map((row,i) => {
+              const edit = (next: Block) => change({...value,blocks:update(value.blocks,i,next)});
+              return <fieldset key={i}><legend>חסימה {i+1}</legend>
+                <label>עבור <select value={row.staff ?? ''} onChange={e => edit({...row,staff:e.target.value || null})}>
+                  <option value="">כל המספרה</option>
+                  {value.staff.map((member,index) => <option key={member.key} value={member.key}>{member.name || 'ספר '+(index+1)}</option>)}
+                </select></label>
+                <label>מתאריך ושעה <input required type="datetime-local" step="any" value={row.start} onChange={e => edit({...row,start:e.target.value})}/></label>
+                <label>עד תאריך ושעה <input required type="datetime-local" step="any" value={row.end} onChange={e => edit({...row,end:e.target.value})}/></label>
+                <label>סיבה <input maxLength={120} value={row.reason} onChange={e => edit({...row,reason:e.target.value})}/></label>
+                <button type="button" onClick={() => change({...value,blocks:value.blocks.filter((_, index) => index !== i)})}>הסרת חסימה {i+1}</button>
+              </fieldset>;
+            })}
+            <button type="button" disabled={value.blocks.length>=30} onClick={() => change({...value,
+              blocks:[...value.blocks,{staff:null,start:'',end:'',reason:''}]})}>הוספת חסימה</button>
+          </fieldset>
+          <p>מדיניות קיימת: הזמנה עד {setup.policy.booking_window_months} חודשים מראש, {setup.policy.allow_customer_cancel ?
+            'ביטול עצמי עד '+setup.policy.cancellation_cutoff_hours+' שעות לפני התור' : 'ללא ביטול עצמי'}, {setup.policy.allow_customer_reschedule ?
+            'אפשר להזיז לפי המדיניות' : 'ללא הזזה עצמית'}.</p>
+          <button type="submit">שמירת טיוטה</button>
+        </fieldset>
+      </form>
+      <fieldset disabled={busy || dirty || setup.revision === 0}><legend>הפעלת ההגדרות</legend>
+        {dirty && <p>כדי להפעיל, שמרו קודם את הטיוטה.</p>}
+        <label><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)}/> אני מאשר להפעיל את ההגדרות להזמנות</label>
+        <button type="button" disabled={!confirm} onClick={() => void write('publish')}>{setup.open ? 'הפעלת שינויים' : 'פתיחת הזמנות'}</button>
+      </fieldset>
+    </>}
+  </section>;
+}

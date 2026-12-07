@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/v1/customer")
 @router.get("/services", response_model=CatalogResponse)
 def services(request: Request, context=Depends(require_customer)):
     query_keys(request)
-    return execute_booking(request, context, lambda service: service.services(), response_model=CatalogResponse)
+    return execute_booking(request, context, lambda service: service.services(), response_model=CatalogResponse, new_booking=True)
 
 
 @router.get("/staff", response_model=StaffResponse)
@@ -34,7 +34,7 @@ def staff(request: Request, context=Depends(require_customer)):
     ids = [positive_query(value) for value in request.query_params.getlist("service_id")]
     if not 1 <= len(ids) <= 20 or len(set(ids)) != len(ids):
         raise AuthHTTPError(422, "INVALID_REQUEST")
-    return execute_booking(request, context, lambda service: service.staff(ids), response_model=StaffResponse)
+    return execute_booking(request, context, lambda service: service.staff(ids), response_model=StaffResponse, new_booking=True)
 
 
 def booking_day(value):
@@ -75,14 +75,14 @@ def daily_slots(request: Request, context=Depends(require_customer)):
 
     return execute_booking(request, context,
         lambda customer: admit_slot_read(request, lambda: available_slots(customer, day, staff_id, ids)),
-        scheduling=True)
+        scheduling=True, new_booking=True)
 
 
 @router.post("/booking-searches", response_model=SearchResponse, openapi_extra=request_contract(SearchRequest))
 async def search(request: Request, context=Depends(require_customer_post)):
     data = await read_customer_body(request, SearchRequest)
     return await run_in_threadpool(execute_booking, request, context,
-        lambda service: service.search(data, search_owner(request, context), request.app.state.booking_contexts, request.app.state.booking_searches), True, SearchResponse)
+        lambda service: service.search(data, search_owner(request, context), request.app.state.booking_contexts, request.app.state.booking_searches), True, SearchResponse, new_booking=True)
 
 
 def created(value):
@@ -93,7 +93,7 @@ def created(value):
 @router.post("/appointments", status_code=201, response_model=AppointmentView, openapi_extra=request_contract(BookingRequest))
 async def book(request: Request, context=Depends(require_customer_post)):
     data = await read_customer_body(request, BookingRequest)
-    return await run_in_threadpool(execute_booking, request, context, lambda service: service.book(data, created), True)
+    return await run_in_threadpool(execute_booking, request, context, lambda service: service.book(data, created), True, new_booking=True)
 
 
 @router.post("/booking-searches/{search_id}/selection", status_code=201, response_model=AppointmentView, openapi_extra=request_contract(SelectionRequest))
@@ -102,7 +102,7 @@ async def select(search_id: str, request: Request, context=Depends(require_custo
         raise AuthHTTPError(422, "INVALID_REQUEST")
     data = await read_customer_body(request, SelectionRequest)
     return await run_in_threadpool(execute_booking, request, context,
-        lambda service: service.select(search_id, data, search_owner(request, context), request.app.state.booking_contexts, request.app.state.booking_searches, created), True)
+        lambda service: service.select(search_id, data, search_owner(request, context), request.app.state.booking_contexts, request.app.state.booking_searches, created), True, new_booking=True)
 
 
 @router.get("/appointments", response_model=HistoryResponse)

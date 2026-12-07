@@ -10,6 +10,7 @@ import {OwnerCalendar} from './owner-calendar';
 import type {OwnerCalendarView} from './owner-calendar';
 import {OwnerBooking} from './owner-booking';
 import {OwnerDetail} from './owner-detail';
+import {OwnerSetup} from './owner-setup';
 import {OwnerLink} from './owner-navigation';
 import {beginOwnerAttempt, clearOwnerAttempt, OwnerRecovery, ownerAttemptScope, pendingOwnerAttempt} from './owner-recovery';
 import {businessDay, validDay} from './owner-date';
@@ -299,6 +300,7 @@ function App() {
             <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
             <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
             <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
+            <OwnerLink base={base} target="owner/setup" navigate={navigateOwner}>הגדרות המספרה</OwnerLink>
           </>}
         </nav>
         {booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
@@ -317,6 +319,8 @@ function App() {
                   navigate('owner/appointments/' + result.appointment_id + '?date=' + result.start_datetime.slice(0, 10));
                 } else navigate('owner/calendar');
               }}/>
+          : page === 'owner/setup' ? <OwnerSetup key={ownerRouteRevision} slug={slug} csrf={session.csrf_token}
+            onSessionLost={loseSession} onPublished={name => setBusiness({status:'ready',name})}/>
           : page === 'owner/calendar' ?
             <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
               csrf={session.csrf_token} onSessionLost={loseSession} initialView={initialCalendarView}
