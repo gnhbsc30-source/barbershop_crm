@@ -13,6 +13,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from argon2.low_level import Type
 
 from app.db.repositories import (
+    get_active_staff_membership_id,
     get_customer_account_identity,
     get_user_account_identity,
 )
@@ -29,6 +30,7 @@ class AuthenticationError(ValueError):
 class PrincipalRole(str, Enum):
     OWNER = "OWNER"
     CUSTOMER = "CUSTOMER"
+    STAFF = "STAFF"
 
 
 def _positive_id(value: object) -> bool:
@@ -42,6 +44,8 @@ class Principal:
     business_id: int
     customer_id: int | None = None
     owner_user_id: int | None = None
+    staff_user_id: int | None = None
+    staff_id: int | None = None
 
     def __post_init__(self):
         if not _positive_id(self.business_id) or not isinstance(self.role, PrincipalRole):
@@ -50,12 +54,19 @@ class Principal:
             if (
                 not _positive_id(self.owner_user_id)
                 or self.customer_id is not None
+                or self.staff_user_id is not None or self.staff_id is not None
                 or self.subject != f"user:{self.owner_user_id}"
             ):
+                raise AuthenticationError()
+        elif self.role is PrincipalRole.STAFF:
+            if (not _positive_id(self.staff_user_id) or not _positive_id(self.staff_id)
+                or self.owner_user_id is not None or self.customer_id is not None
+                or self.subject != f"staff_user:{self.staff_user_id}"):
                 raise AuthenticationError()
         elif (
             not _positive_id(self.customer_id)
             or self.owner_user_id is not None
+            or self.staff_user_id is not None or self.staff_id is not None
             or not isinstance(self.subject, str)
             or re.fullmatch(r"customer_account:[1-9][0-9]*", self.subject) is None
         ):
@@ -66,13 +77,13 @@ class Principal:
 class IdentityReference:
     """Trusted server-side locator, not client-provided authorization."""
 
-    account_kind: Literal["user", "customer_account"]
+    account_kind: Literal["user", "customer_account", "staff_user"]
     business_id: int
     account_id: int
 
     def __post_init__(self):
         if (
-            self.account_kind not in ("user", "customer_account")
+            self.account_kind not in ("user", "customer_account", "staff_user")
             or not _positive_id(self.business_id)
             or not _positive_id(self.account_id)
         ):
@@ -149,12 +160,13 @@ def credential_fingerprint(encoded_hash: str) -> str:
 
 
 def _read_account(connection, identity: IdentityReference) -> dict[str, Any] | None:
-    if identity.account_kind == "user":
+    if identity.account_kind in ("user", "staff_user"):
         return get_user_account_identity(connection, identity.business_id, identity.account_id)
     return get_customer_account_identity(connection, identity.business_id, identity.account_id)
 
 
 def _principal_from_account(
+    connection,
     identity: IdentityReference,
     account: dict[str, Any] | None,
 ) -> Principal:
@@ -175,6 +187,16 @@ def _principal_from_account(
             business_id=account["business_id"],
             owner_user_id=account["id"],
         )
+    if identity.account_kind == "staff_user":
+        staff_id = get_active_staff_membership_id(
+            connection, business_id=identity.business_id, user_id=identity.account_id)
+        if account["role"] != "STAFF" or staff_id is None:
+            raise AuthenticationError()
+        return Principal(
+            subject=f"staff_user:{identity.account_id}", role=PrincipalRole.STAFF,
+            business_id=identity.business_id, staff_user_id=identity.account_id,
+            staff_id=staff_id,
+        )
     if (
         account["customer_is_active"] != 1
         or account["customer_id"] != account["linked_customer_id"]
@@ -193,7 +215,7 @@ def resolve_principal(connection, identity: IdentityReference) -> Principal:
     """Validate current DB identity truth from a trusted server-side reference."""
     if not isinstance(identity, IdentityReference):
         raise AuthenticationError()
-    return _principal_from_account(identity, _read_account(connection, identity))
+    return _principal_from_account(connection, identity, _read_account(connection, identity))
 
 
 def resolve_identity_with_fingerprint(
@@ -203,7 +225,7 @@ def resolve_identity_with_fingerprint(
     if not isinstance(identity, IdentityReference):
         raise AuthenticationError()
     account = _read_account(connection, identity)
-    principal = _principal_from_account(identity, account)
+    principal = _principal_from_account(connection, identity, account)
     if account["username"] != expected_selector:
         raise AuthenticationError()
     return principal, credential_fingerprint(account["password_hash"])
@@ -231,7 +253,7 @@ def authenticate_access_code_with_fingerprint(
         raise AuthenticationError()
     account = _read_account(connection, identity)
     try:
-        principal = _principal_from_account(identity, account)
+        principal = _principal_from_account(connection, identity, account)
         if account["username"] != selector or not _has_argon2id_metadata(account["password_hash"]):
             raise AuthenticationError()
     except AuthenticationError:

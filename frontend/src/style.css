@@ -73,3 +73,10 @@ fieldset { min-inline-size: 0; }
 .owner-setup label { display: block; }
 .owner-setup input, .owner-setup select, .owner-setup button { max-inline-size: 100%; }
 .owner-setup input { box-sizing: border-box; }
+
+.staff-appointments { display: grid; gap: .625rem; padding: 0; list-style: none; max-inline-size: 44rem; }
+.staff-appointments li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .875rem;
+  padding: .75rem; border: 1px solid var(--leather); border-radius: .5rem; }
+.staff-appointments li > * { min-inline-size: 0; overflow-wrap: anywhere; }
+.staff-appointments small { justify-self: start; }
+@media (max-width: 370px) { .staff-appointments li { grid-template-columns: 1fr; } }

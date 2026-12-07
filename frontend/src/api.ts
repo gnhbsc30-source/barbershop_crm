@@ -15,7 +15,7 @@ export class ApiError extends Error {
 }
 
 export type Session = {
-  principal: {role: 'CUSTOMER' | 'OWNER'; subject: string; business_id: ResourceId};
+  principal: {role: 'CUSTOMER' | 'OWNER' | 'STAFF'; subject: string; business_id: ResourceId};
   expires_at: string;
   csrf_token: string;
 };

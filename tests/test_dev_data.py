@@ -443,3 +443,44 @@ def test_cli_development_guard_creates_nothing(dev_path, monkeypatch, capsys):
     assert dev_data.main(["--database", str(dev_path), "provision"], input_stream=Terminal("PROVISION\n"), output_stream=Terminal()) == 1
     assert capsys.readouterr().err == "DEVELOPMENT_ONLY\n"
     assert not dev_path.parent.exists()
+
+
+def test_opt_in_staff_demo_authenticates_and_rotates_without_storing_secrets(dev_path):
+    identities, codes, _ = provision(dev_path, include_staff=True)
+    assert dev_data.validate_development_data(dev_path, environment="development") == identities
+    manifest_text = dev_data._manifest_path(dev_path).read_text()
+    info = json.loads(manifest_text)
+    assert info["version"] == 2 and info["staff_id"] == 1
+    assert all(code.split(".", 1)[1] not in manifest_text for code in codes)
+    selector = codes[2].split(".", 1)[0]
+    with closing(database.open_development_database(dev_path)) as connection:
+        principal = authenticate_access_code(connection, codes[2], identities)
+        assert principal.role.value == "STAFF" and principal.staff_id == 1
+    new_code = rotate(dev_path, selector)
+    with closing(database.open_development_database(dev_path)) as connection:
+        with pytest.raises(AuthenticationError):
+            authenticate_access_code(connection, codes[2], identities)
+        assert authenticate_access_code(connection, new_code, identities) == principal
+    assert dev_data.validate_development_data(dev_path, environment="development") == identities
+
+
+def test_existing_regular_demo_is_never_upgraded_or_reset_for_staff(dev_path):
+    provision(dev_path)
+    before = snapshot(dev_path)
+    original_manifest = dev_data._manifest_path(dev_path).read_bytes()
+    with pytest.raises(dev_data.DevelopmentDataError, match="STAFF_DEMO_REQUIRES_NEW_DATASET"):
+        provision(dev_path, include_staff=True)
+    assert snapshot(dev_path) == before
+    assert dev_data._manifest_path(dev_path).read_bytes() == original_manifest
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE staff SET user_id=NULL WHERE id=1",
+    "UPDATE users SET role='OWNER' WHERE role='STAFF'",
+])
+def test_staff_demo_restart_rejects_identity_drift(dev_path, statement):
+    provision(dev_path, include_staff=True)
+    with closing(database.open_development_database(dev_path)) as connection, database.transaction(connection):
+        connection.execute(statement)
+    with pytest.raises(dev_data.DevelopmentDataError, match="DEVELOPMENT_DATA_INCONSISTENT"):
+        dev_data.validate_development_data(dev_path, environment="development")

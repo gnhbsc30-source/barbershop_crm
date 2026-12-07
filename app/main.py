@@ -5,6 +5,7 @@ from app.api.auth_dependencies import authentication_lifespan
 from app.api.customer_booking import router as customer_router
 from app.api.owner_appointments import router as owner_router
 from app.api.owner_setup import router as owner_setup_router
+from app.api.staff_calendar import router as staff_router
 from app.core.local_security import LoopbackSecurityMiddleware
 from app.api.web import install_web
 from app.api.tenant_context import router as tenant_router
@@ -24,6 +25,7 @@ app.include_router(tenant_router)
 app.include_router(customer_router)
 app.include_router(owner_router)
 app.include_router(owner_setup_router)
+app.include_router(staff_router)
 
 
 @app.get("/health")

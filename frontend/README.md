@@ -52,3 +52,18 @@ the state survives a restart. Save and reload the draft, explicitly open
 bookings, and use the separate synthetic customer account to place a
 booking. After another restart, sign in again (sessions are in memory)
 and verify the booking in customer history and the owner calendar.
+
+### Optional synthetic staff account
+
+For a **new, isolated development dataset only**, use the same guarded setup
+as the owner/customer demo and append `--with-staff`:
+
+```sh
+ENVIRONMENT=development DATABASE_PATH=/path/to/isolated/dev/barbershop.db \
+  python -m app.dev_data --database /path/to/isolated/dev/barbershop.db provision --with-staff
+```
+
+Keep the issued access codes private. With that same database configured and
+`BARBERSHOP_DEV_SLUGS='{"demo":1}'`, start the supported local launcher and open
+`http://127.0.0.1:8000/b/demo/staff/calendar`. The staff view is read only.
+Existing datasets are never upgraded or reset by this flag.

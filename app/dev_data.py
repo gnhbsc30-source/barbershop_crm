@@ -90,18 +90,22 @@ def _read_manifest(path: Path) -> dict:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if (
         not isinstance(manifest, dict)
-        or type(manifest.get("version")) is not int or manifest["version"] != 1
+        or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2)
         or manifest["database"] != str(path)
         or manifest["schema_sha256"] != _schema_fingerprint()
         or type(manifest["business_id"]) is not int
         or not isinstance(manifest["identities"], dict)
-        or len(manifest["identities"]) != 2
         or not isinstance(manifest["fixture"], dict)
     ):
         raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
     references = [IdentityReference(**value) for value in manifest["identities"].values()]
+    staff_version = manifest["version"] == 2
+    expected_kinds = {"user", "customer_account", "staff_user"} if staff_version else {"user", "customer_account"}
     if (
-        {value.account_kind for value in references} != {"user", "customer_account"}
+        len(references) != len(expected_kinds)
+        or {value.account_kind for value in references} != expected_kinds
+        or staff_version != ("staff_id" in manifest)
+        or (staff_version and (type(manifest["staff_id"]) is not int or manifest["staff_id"] <= 0))
         or any(value.business_id != manifest["business_id"] for value in references)
     ):
         raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
@@ -171,14 +175,24 @@ def _provision_lock(path: Path):
 
 def _account(connection, reference: IdentityReference) -> dict:
     resolve_principal(connection, reference)
-    if reference.account_kind == "user":
+    if reference.account_kind in ("user", "staff_user"):
         return repositories.get_user_account_identity(connection, reference.business_id, reference.account_id)
     return repositories.get_customer_account_identity(connection, reference.business_id, reference.account_id)
 
 
 def _validate_references(connection, manifest: dict) -> None:
     for selector, values in manifest["identities"].items():
-        if _account(connection, IdentityReference(**values))["username"] != selector:
+        reference = IdentityReference(**values)
+        if reference.account_kind == "staff_user":
+            account = repositories.get_user_account_identity(connection, reference.business_id, reference.account_id)
+            staff = repositories.get_staff(connection, reference.business_id, manifest["staff_id"])
+            # A validated owner setup can deactivate the provider without preventing startup.
+            # The binding itself stays pinned; normal login still checks active membership.
+            if not account or account["role"] != "STAFF" or not staff or staff["user_id"] != reference.account_id:
+                raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
+        else:
+            account = _account(connection, reference)
+        if account["username"] != selector:
             raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
 
 
@@ -200,7 +214,7 @@ def _deliver(output_stream: TextIO, credentials: dict[str, str]) -> None:
 
 
 def provision_development_data(
-    path: Path, *, environment: str, input_stream: TextIO, output_stream: TextIO,
+    path: Path, *, environment: str, input_stream: TextIO, output_stream: TextIO, include_staff: bool = False,
 ) -> dict[str, IdentityReference]:
     path = _guard_path(path, environment)
     manifest_path = _manifest_path(path)
@@ -208,6 +222,8 @@ def provision_development_data(
         raise DevelopmentDataError("UNKNOWN_OR_INCOMPLETE_DEVELOPMENT_DATA")
     if path.exists():
         identities = validate_development_data(path, environment=environment)
+        if include_staff and not any(ref.account_kind == "staff_user" for ref in identities.values()):
+            raise DevelopmentDataError("STAFF_DEMO_REQUIRES_NEW_DATASET")
         if not input_stream.isatty() or not output_stream.isatty():
             raise DevelopmentDataError("INTERACTIVE_TERMINAL_REQUIRED")
         output_stream.write("Recognized dataset unchanged; credentials were not regenerated.\n")
@@ -221,7 +237,12 @@ def provision_development_data(
         owner_code, customer_code = generate_access_code(), generate_access_code()
         owner_selector, owner_secret = parse_access_code(owner_code)
         customer_selector, customer_secret = parse_access_code(customer_code)
-        if owner_selector == customer_selector:
+        selectors = {owner_selector, customer_selector}
+        if include_staff:
+            staff_code = generate_access_code()
+            staff_selector, staff_secret = parse_access_code(staff_code)
+            selectors.add(staff_selector)
+        if len(selectors) != (3 if include_staff else 2):
             raise DevelopmentDataError("SELECTOR_COLLISION_RETRY_EXPLICITLY")
         owner_hash, customer_hash = hash_access_secret(owner_secret), hash_access_secret(customer_secret)
         try:
@@ -231,19 +252,29 @@ def provision_development_data(
                         connection, fixture=_fixture(), owner_username=owner_selector,
                         owner_hash=owner_hash, customer_username=customer_selector, customer_hash=customer_hash,
                     )
+                    staff_id = None
+                    if include_staff:
+                        staff_user_id, staff_id = repositories.create_development_staff_account(
+                            connection, business_id=business_id, username=staff_selector,
+                            password_hash=hash_access_secret(staff_secret),
+                        )
                     fixture = repositories.get_development_fixture_snapshot(connection, business_id)
                     identities = {
                         owner_selector: IdentityReference("user", business_id, fixture["users"][0]["id"]),
                         customer_selector: IdentityReference("customer_account", business_id, fixture["customer_accounts"][0]["id"]),
                     }
+                    if include_staff:
+                        identities[staff_selector] = IdentityReference("staff_user", business_id, staff_user_id)
                     _write_manifest(path, {
-                        "version": 1, "database": str(path), "schema_sha256": _schema_fingerprint(),
+                        **({"staff_id": staff_id} if include_staff else {}),
+                        "version": 2 if include_staff else 1, "database": str(path), "schema_sha256": _schema_fingerprint(),
                         "business_id": business_id, "fixture": fixture,
                         "identities": {selector: asdict(reference) for selector, reference in identities.items()},
                     })
         except (OSError, sqlite3.Error, ValueError):
             raise DevelopmentDataError("PROVISIONING_INCOMPLETE_NO_AUTOMATIC_RESET") from None
-        _deliver(output_stream, {"OWNER": owner_code, "CUSTOMER": customer_code})
+        _deliver(output_stream, {"OWNER": owner_code, "CUSTOMER": customer_code,
+                                 **({"STAFF": staff_code} if include_staff else {})})
         return identities
 
 
@@ -295,7 +326,8 @@ def main(argv=None, *, input_stream=None, output_stream=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("provision")
+    provision = commands.add_parser("provision")
+    provision.add_argument("--with-staff", action="store_true", help="Add one synthetic staff login for a new dataset.")
     rotate = commands.add_parser("rotate-credential")
     rotate.add_argument("--identity", required=True)
     args = parser.parse_args(argv)
@@ -307,7 +339,8 @@ def main(argv=None, *, input_stream=None, output_stream=None) -> int:
             raise DevelopmentDataError("CONFIGURED_DATABASE_MISMATCH")
         if args.command == "provision":
             provision_development_data(path, environment=settings.environment,
-                                       input_stream=input_stream, output_stream=output_stream)
+                                       input_stream=input_stream, output_stream=output_stream,
+                                       include_staff=args.with_staff)
         else:
             rotate_development_credential(path, selector=args.identity, environment=settings.environment,
                                           input_stream=input_stream, output_stream=output_stream)
