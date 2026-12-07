@@ -55,7 +55,7 @@ def reject_repeated_members(pairs):
     return result
 
 
-async def read_customer_body(request, model, *, unique_members=False):
+async def read_customer_body(request, model, *, unique_members=False, field_error_codes=None):
     query_keys(request)
     types = request.headers.getlist("content-type")
     if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
@@ -69,7 +69,12 @@ async def read_customer_body(request, model, *, unique_members=False):
         data = json.loads(raw, object_pairs_hook=reject_repeated_members if unique_members else None)
         return model.model_validate(data)
     except ValidationError as error:
-        messages = {entry["msg"] for entry in error.errors(include_input=False)}
+        entries = error.errors(include_input=False)
+        if field_error_codes:
+            for field, code in field_error_codes.items():
+                if any(entry["loc"] == (field,) and entry["type"] != "extra_forbidden" for entry in entries):
+                    raise AuthHTTPError(422, code) from None
+        messages = {entry["msg"] for entry in entries}
         code = "ANY_STAFF_DISCOVERY_UNSUPPORTED" if any("ANY_STAFF_DISCOVERY_UNSUPPORTED" in msg for msg in messages) else (
             "INVALID_DATETIME" if any("INVALID_DATETIME" in msg for msg in messages) else "INVALID_REQUEST")
         raise AuthHTTPError(422, code) from None

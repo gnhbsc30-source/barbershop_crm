@@ -518,3 +518,10 @@ Still unresolved unless explicitly changed later:
 ## 10. Checkpoint and Next Milestone
 
 Stage 30B.3 post-merge verification is complete. ADR-045 through ADR-047 record the approved OWNER authorization, guest booking and conditional-edit contracts. Stage 30B.4A was accepted and merged via PR #7. See ADR-048 and ADR-049.
+
+### Guest booking from a personal barber link (development-only)
+
+- With no active session, a personal barber link offers booking without registration. Select one or more services and a real free slot, review the exact price and duration, then actively confirm with a name and contact phone.
+- The URL resolves the business and barber on the server. The existing booking engine validates exact terms, booking policy and conflicting writes. A new guest and its appointment are saved in the same transaction; a typed phone is not verified and cannot attach a booking to an existing account. Separate guests can share a phone until verified linking is designed.
+- In the same browser tab, a lost or interrupted response can be checked even after reload. The temporary identifier does not contain contact details. Closing/clearing the tab can lose access to that check; neither the identifier nor the public link authorizes appointment history or management.
+- No production sign-up, phone verification, guest-to-account linking, messaging, deployment, or real customer data is included. The post-booking screen explains the benefit of an account without pretending sign-up is available. The development-only anonymous rate limit is not a production abuse control.

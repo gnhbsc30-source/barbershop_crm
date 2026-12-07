@@ -1015,3 +1015,19 @@ def list_customer_reschedules(connection, business_id, limit):
         """SELECT id AS notice_id, appointment_id, staff_id, previous_start, previous_end, new_start, new_end
            FROM customer_reschedules WHERE business_id = ? ORDER BY id DESC LIMIT ?""",
         (business_id, limit)).fetchall()]
+
+
+def get_guest_booking_attempt(connection, business_id, staff_id, key_hash):
+    return connection.execute(
+        "SELECT request_digest, start_datetime FROM guest_booking_attempts "
+        "WHERE business_id = ? AND staff_id = ? AND key_hash = ?",
+        (business_id, staff_id, key_hash),
+    ).fetchone()
+
+
+def create_guest_booking_attempt(connection, business_id, staff_id, key_hash, *,
+                                 request_digest=None, start_datetime=None):
+    connection.execute(
+        "INSERT INTO guest_booking_attempts (business_id, staff_id, key_hash, request_digest, start_datetime) "
+        "VALUES (?, ?, ?, ?, ?)", (business_id, staff_id, key_hash, request_digest, start_datetime),
+    )

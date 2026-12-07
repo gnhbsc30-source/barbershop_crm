@@ -10,6 +10,7 @@ from app.core.config import settings
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATABASE_PATH = BASE_DIR / settings.database_path
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+GUEST_BOOKING_ATTEMPTS_SQL = SCHEMA_PATH.with_name("guest_booking_attempts.sql").read_text(encoding="utf-8")
 OWNER_BOOKING_ATTEMPTS_SQL = SCHEMA_PATH.with_name("owner_booking_attempts.sql").read_text(encoding="utf-8")
 
 CUSTOMER_CANCELLATIONS_SQL = SCHEMA_PATH.with_name("customer_cancellations.sql").read_text(encoding="utf-8")
@@ -116,3 +117,8 @@ def ensure_customer_cancellations(connection: sqlite3.Connection) -> None:
 def ensure_customer_reschedules(connection: sqlite3.Connection) -> None:
     """Adopt the optional outbox within the authenticated write transaction."""
     connection.execute(CUSTOMER_RESCHEDULES_SQL)
+
+
+def ensure_guest_booking_attempts(connection: sqlite3.Connection) -> None:
+    """Adopt the receipt table only within the guest write transaction."""
+    connection.execute(GUEST_BOOKING_ATTEMPTS_SQL)

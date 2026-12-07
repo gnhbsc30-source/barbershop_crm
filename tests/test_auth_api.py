@@ -411,6 +411,8 @@ def test_unexpected_error_is_redacted_without_raw_exception_logs(client, http_da
 
 
 def test_only_approved_routes_and_no_cors(client):
+    guest = "/api/v1/public/businesses/{slug}/barbers/{handle}/guest"
+    guest_methods = {"services": "get", "slots": "get", "booking": "post", "resolve": "post"}
     assert set(app.openapi()["paths"]) == {"/health", f"{AUTH}/dev-session", f"{AUTH}/me", f"{AUTH}/session",
                                           "/api/v1/customer/services", "/api/v1/customer/staff", "/api/v1/customer/booking-searches",
                                           "/api/v1/customer/appointments", "/api/v1/customer/booking-searches/{search_id}/selection",
@@ -425,7 +427,9 @@ def test_only_approved_routes_and_no_cors(client):
                                           "/api/v1/owner/setup", "/api/v1/owner/setup/publish", "/api/v1/owner/booking-links",
                                           "/api/v1/staff/appointments",
                                           "/api/v1/public/businesses/{slug}", "/api/v1/public/businesses/{slug}/barbers/{handle}",
-                                          f"{AUTH}/tenant-context/{{slug}}", "/api/v1/customer/available-slots"}
+                                          f"{AUTH}/tenant-context/{{slug}}", "/api/v1/customer/available-slots"} | {f"{guest}/{route}" for route in guest_methods}
+    for route, method in guest_methods.items():
+        assert set(app.openapi()["paths"][f"{guest}/{route}"]) == {method}
     assert set(app.openapi()["paths"]["/api/v1/owner/setup"]) == {"get", "patch"}
     assert set(app.openapi()["paths"]["/api/v1/owner/setup/publish"]) == {"post"}
     assert set(app.openapi()["paths"]["/api/v1/staff/appointments"]) == {"get"}

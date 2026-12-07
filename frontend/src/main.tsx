@@ -5,6 +5,7 @@ import {createRoot} from 'react-dom/client';
 import {api, ApiError} from './api';
 import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
+import {GuestBooking, pendingGuestAttempt} from './guest-booking';
 import type {Staff} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
@@ -42,6 +43,8 @@ function App() {
   const base = '/b/' + encodeURIComponent(slug);
   const barberRoute = /^book\/barber\/([1-9][0-9]{0,18})(\/availability)?$/.exec(page);
   const barberHandle = barberRoute?.[1];
+  const [guestOpen, setGuestOpen] = useState<string>();
+  const pendingGuest = barberHandle && pendingGuestAttempt(slug, barberHandle);
   const [barberResult, setBarberResult] = useState<{key: string; staff?: Staff; failure?: 'missing' | 'error'}>();
   const barberKey = barberHandle ? slug + '/' + barberHandle : '';
   const barber = barberResult?.key === barberKey ? barberResult : undefined;
@@ -295,13 +298,16 @@ function App() {
       : business.status === 'missing' ? <p role="alert">המספרה לא נמצאה.</p>
       : business.status === 'error' ? <p role="alert">לא ניתן לטעון את פרטי המספרה.</p>
       : barberHandle && !barber && !needsBookingCheck ? <p role="status">טוענים את קישור הספר…</p>
-      : barberHandle && barber?.failure && !needsBookingCheck ? <section>
+      : barberHandle && barber?.failure && !needsBookingCheck && !pendingGuest ? <section>
         <p role="alert">{barber.failure === 'missing' ? 'הקישור לספר הזה לא זמין.' : 'לא ניתן לטעון את קישור הספר כרגע.'}</p>
         <a href={base + '/book'}>לכל הספרים</a>
       </section>
       : logoutPending ? <p role="status">האזור האישי מוסתר עד שהיציאה תושלם.</p>
+      : !session && barberHandle && (guestOpen === barberKey || pendingGuest) ?
+        <GuestBooking key={barberKey} slug={slug} handle={barberHandle} name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
+        {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}
         <h2>כניסה לסביבת פיתוח</h2>
         {barber?.staff && <p>קביעת תור אצל <bdi>{barber.staff.staff_name}</bdi></p>}
         <label htmlFor="access-code">קוד גישה</label>
