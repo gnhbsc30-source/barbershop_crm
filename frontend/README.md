@@ -24,8 +24,10 @@ python scripts/quality_gate.py
 On a Linux runner without browser system libraries, add `--with-deps` to
 the browser installation. The full gate runs Python, TypeScript, frontend
 unit tests, the build and every `tests/browser_*.py` file. It uses the
-business timezone and rejects skipped/empty pytest reports, including
-an unavailable real launcher. Plain `python -m pytest -q` remains a quick
+business timezone, requires the web foundation and owner calendar browser
+suites, and requires passing cases from every discovered browser file.
+It rejects skipped/empty pytest reports, including an unavailable real
+launcher. Plain `python -m pytest -q` remains a quick
 server-only run. Browser tests use isolated synthetic data, some with real
 FastAPI through Playwright interception and the launcher smoke on port 8000.
 
