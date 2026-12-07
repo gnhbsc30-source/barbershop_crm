@@ -424,7 +424,7 @@ def test_only_approved_routes_and_no_cors(client):
                                           "/api/v1/owner/appointment-quotes", "/api/v1/owner/appointment-attempts/resolve",
                                           "/api/v1/owner/setup", "/api/v1/owner/setup/publish",
                                           "/api/v1/staff/appointments",
-                                          "/api/v1/public/businesses/{slug}",
+                                          "/api/v1/public/businesses/{slug}", "/api/v1/public/businesses/{slug}/barbers/{handle}",
                                           f"{AUTH}/tenant-context/{{slug}}", "/api/v1/customer/available-slots"}
     assert set(app.openapi()["paths"]["/api/v1/owner/setup"]) == {"get", "patch"}
     assert set(app.openapi()["paths"]["/api/v1/owner/setup/publish"]) == {"post"}

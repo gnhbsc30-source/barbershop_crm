@@ -7,6 +7,7 @@ import {resourceId} from './transport';
 import type {ResourceId} from './transport';
 import {OwnerLink} from './owner-navigation';
 import {OwnerCancellation} from './owner-cancellation';
+import {OwnerBarberLinks} from './owner-barber-links';
 import {useOwnerCalendarData} from './owner-calendar-data';
 
 export type OwnerCalendarView = {date: string; range: number; staff?: ResourceId};
@@ -46,6 +47,7 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
       <button type="button" onClick={() => change({date: today, range: 1})}>היום</button>
       <button type="button" disabled={!validDay(next) || !validDay(shiftDay(next, range))} onClick={() => change({date: next})}>הבא</button>
     </div>
+    {options.data && <OwnerBarberLinks base={base} staff={options.data.staff}/>}
     {options.error !== undefined && <OwnerError message="לא ניתן לטעון את רשימת אנשי הצוות. אפשר להציג את היומן ללא סינון." retry={options.reload}/>}
     {validDay(next) ?
       <CalendarResults key={[date, next, staff].join('|')} slug={slug} base={base} navigate={navigate} date={date}

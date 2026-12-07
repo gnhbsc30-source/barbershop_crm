@@ -11,6 +11,44 @@ def list_active_services(connection: Connection, business_id: int) -> list[dict[
     return [dict(row) for row in rows]
 
 
+def get_bookable_staff_identity(
+    connection: Connection, business_id: int, staff_id: int,
+) -> dict[str, Any] | None:
+    """Public projection only; never join employee accounts or appointments."""
+    row = connection.execute(
+        """
+        SELECT s.id, s.name
+        FROM staff AS s
+        WHERE s.business_id = ? AND s.id = ? AND s.is_active = 1
+          AND EXISTS (
+              SELECT 1 FROM staff_services AS ss
+              JOIN services AS service ON service.business_id = ss.business_id AND service.id = ss.service_id
+              WHERE ss.business_id = s.business_id AND ss.staff_id = s.id
+                AND ss.is_active = 1 AND service.is_active = 1
+          )
+        """,
+        (business_id, staff_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def list_staff_booking_services(
+    connection: Connection, business_id: int, staff_id: int,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """
+        SELECT service.id, service.name, service.description,
+               service.default_duration_minutes, service.default_price
+        FROM staff_services AS ss
+        JOIN services AS service ON service.business_id = ss.business_id AND service.id = ss.service_id
+        WHERE ss.business_id = ? AND ss.staff_id = ? AND ss.is_active = 1 AND service.is_active = 1
+        ORDER BY service.id
+        """,
+        (business_id, staff_id),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def get_booking_business(connection: Connection, business_id: int) -> dict[str, Any] | None:
     row = connection.execute("SELECT id, timezone FROM businesses WHERE id = ? AND is_active = 1", (business_id,)).fetchone()
     return dict(row) if row else None
