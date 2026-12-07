@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {api, ApiError} from './api';
 import {labelDay, shiftDay, timeOf, validDay} from './owner-date';
 import {statuses} from './owner-common';
+import {mergeStaffCalendarPage} from './staff-calendar-page';
 import type {ResourceId} from './transport';
 
 type Entry = {
@@ -43,7 +44,7 @@ export function StaffCalendar({slug, today, onSessionLost}: {slug: string; today
         focusNext.current = result.appointments[0]?.appointment_id;
         if (!focusNext.current && !result.next_cursor) heading.current?.focus();
       }
-      setPage(previous ? {...result, appointments: [...previous.appointments, ...result.appointments]} : result);
+      setPage(previous ? {...result, appointments: mergeStaffCalendarPage(previous.appointments, result.appointments)} : result);
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && (failure.status === 401 || failure.status === 403)) {
