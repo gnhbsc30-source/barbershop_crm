@@ -14,7 +14,7 @@ WEB_BUILD = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 WEB_ROUTE = re.compile(
     r"(?:login|book(?:/availability|/review)?|appointments(?:/[1-9][0-9]{0,18})?"
-    r"|owner/(?:calendar|appointments/[1-9][0-9]{0,18}|book(?:/customer)?))"
+    r"|owner/(?:setup|calendar|appointments/[1-9][0-9]{0,18}|book(?:/customer)?))"
 )
 
 

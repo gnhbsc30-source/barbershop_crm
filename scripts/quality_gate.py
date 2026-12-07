@@ -9,7 +9,9 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ("tests/browser_web_foundation.py", "test_chromium_through_supported_launcher")
-REQUIRED_BROWSER_FILES = frozenset({LAUNCHER[0], "tests/browser_owner_calendar.py"})
+REQUIRED_BROWSER_FILES = frozenset({
+    LAUNCHER[0], "tests/browser_owner_calendar.py", "tests/browser_owner_setup.py",
+})
 
 
 def validate_report(

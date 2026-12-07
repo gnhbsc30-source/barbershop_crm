@@ -66,3 +66,10 @@ fieldset { min-inline-size: 0; }
 
 .alternative-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); display: grid; gap: .75rem; padding-inline-start: 1.75rem; }
 .alternative-list .booking-summary { margin-block: 0; }
+
+/* Keep the functional setup controls usable at narrow widths. */
+.owner-setup form { max-inline-size: 42rem; }
+.owner-setup fieldset { margin-inline: 0; padding-inline: .5rem; }
+.owner-setup label { display: block; }
+.owner-setup input, .owner-setup select, .owner-setup button { max-inline-size: 100%; }
+.owner-setup input { box-sizing: border-box; }

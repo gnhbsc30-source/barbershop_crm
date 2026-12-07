@@ -15,7 +15,7 @@ import sys
 from typing import TextIO
 
 from app.core.config import settings
-from app.db import database, repositories
+from app.db import database, repositories, owner_setup
 from app.services.authentication import (
     IdentityReference, generate_access_code,
     hash_access_secret, parse_access_code, resolve_principal,
@@ -133,6 +133,14 @@ def validate_development_data(path: Path, *, environment: str) -> dict[str, Iden
             _validate_references(connection, manifest)
             actual = repositories.get_development_fixture_snapshot(connection, manifest["business_id"])
             expected = manifest["fixture"]
+            setup = owner_setup.read_setup(connection, manifest["business_id"])
+            if setup and setup["published_snapshot"] is not None:
+                # The atomic owner publish replaces only the mutable fixture projection.
+                # Still require the original immutable tenant/schema and principal fixtures.
+                published = json.loads(setup["published_snapshot"])
+                if owner_setup.managed_snapshot(connection, manifest["business_id"], actual) != published:
+                    raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
+                expected = {**expected, **{key: published[key] for key in owner_setup.MUTABLE_FIXTURE_KEYS}}
             seed_ids = {row["id"] for row in expected["customers"]}
             linked_ids = {row["customer_id"] for row in actual["customer_accounts"]}
             for row in actual["customers"]:

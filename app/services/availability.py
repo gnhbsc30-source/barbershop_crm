@@ -663,6 +663,11 @@ class AvailabilityEngine:
             row_budget=row_budget, exclude_appointment_id=exclude_appointment_id,
         )
 
+    def get_staff_schedule_windows(self, business_id, staff_id, target_date, *, row_budget=None):
+        """Hours minus breaks and closures, independent of other appointments."""
+        return self._build_staff_availability_windows(business_id, staff_id, target_date,
+                                                       row_budget=row_budget, include_appointments=False)
+
     def _build_staff_availability_windows(
         self,
         business_id: int,
@@ -671,6 +676,7 @@ class AvailabilityEngine:
         *,
         row_budget: int | None = None,
         exclude_appointment_id: int | None = None,
+        include_appointments: bool = True,
     ) -> list[tuple[datetime, datetime]]:
         """
         Build the real free windows for a staff member on a day.
@@ -796,32 +802,33 @@ class AvailabilityEngine:
         # Existing appointments
         # --------------------------------------------------------------
 
-        appointments = read_blockers(
-            get_staff_appointments,
-            self.connection,
-            business_id,
-            staff_id,
-            real_start.isoformat(),
-            real_end.isoformat(),
-            exclude_appointment_id=exclude_appointment_id,
-        )
-
-        for appointment in appointments:
-            appointment_start = self._parse_datetime(
-                appointment["start_datetime"]
+        if include_appointments:
+            appointments = read_blockers(
+                get_staff_appointments,
+                self.connection,
+                business_id,
+                staff_id,
+                real_start.isoformat(),
+                real_end.isoformat(),
+                exclude_appointment_id=exclude_appointment_id,
             )
 
-            appointment_end = self._parse_datetime(
-                appointment["end_datetime"]
-            )
-
-            if appointment_start and appointment_end:
-                blocked_ranges.append(
-                    (
-                        appointment_start,
-                        appointment_end,
-                    )
+            for appointment in appointments:
+                appointment_start = self._parse_datetime(
+                    appointment["start_datetime"]
                 )
+
+                appointment_end = self._parse_datetime(
+                    appointment["end_datetime"]
+                )
+
+                if appointment_start and appointment_end:
+                    blocked_ranges.append(
+                        (
+                            appointment_start,
+                            appointment_end,
+                        )
+                    )
 
         return self._subtract_blocked_ranges(
             window_start=real_start,

@@ -4,11 +4,13 @@ import type {ResourceId} from './transport';
 export class ApiError extends Error {
   readonly status: number;
   readonly retryAfter: number;
+  readonly conflicts: string[];
 
-  constructor(status: number, code: string, retryAfter = 0) {
+  constructor(status: number, code: string, retryAfter = 0, conflicts: string[] = []) {
     super(code);
     this.status = status;
     this.retryAfter = retryAfter;
+    this.conflicts = conflicts;
   }
 }
 
@@ -29,7 +31,7 @@ export async function apiResponse<T>(path: string, init?: RequestInit): Promise<
     const body = await response.json().catch(() => null);
     const retryAfter = Number(response.headers.get('Retry-After'));
     throw new ApiError(response.status, body?.error?.code ?? 'HTTP_ERROR',
-      Number.isSafeInteger(retryAfter) && retryAfter > 0 ? retryAfter : 0);
+      Number.isSafeInteger(retryAfter) && retryAfter > 0 ? retryAfter : 0, Array.isArray(body?.conflicts) ? body.conflicts.filter((v: unknown) => typeof v === "string") : []);
   }
   return {value: decodeJson(await response.text()) as T, headers: response.headers};
 }

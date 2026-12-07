@@ -24,7 +24,7 @@ python scripts/quality_gate.py
 On a Linux runner without browser system libraries, add `--with-deps` to
 the browser installation. The full gate runs Python, TypeScript, frontend
 unit tests, the build and every `tests/browser_*.py` file. It uses the
-business timezone, requires the web foundation and owner calendar browser
+business timezone, requires the web foundation, owner calendar and owner setup browser
 suites, and requires passing cases from every discovered browser file.
 It rejects skipped/empty pytest reports, including an unavailable real
 launcher. Plain `python -m pytest -q` remains a quick
@@ -39,3 +39,16 @@ with GitHub Actions as the source. The workflow alone does not block merges.
 
 The OWNER calendar is at `/b/demo/owner/calendar`. Use the synthetic OWNER
 access code for the demo, not real customer or staff information.
+
+
+### OWNER setup and first opening
+
+The owner editor is at `/b/demo/owner/setup`. To exercise a closed
+first-booking demo, add `BARBERSHOP_DEV_SETUP_SLUG=demo` to the normal
+development launcher command with the pre-provisioned `demo` tenant.
+Operators should not set this on an existing active salon. Without the
+opt-in, existing salons stay open. Once a first-opening draft is saved,
+the state survives a restart. Save and reload the draft, explicitly open
+bookings, and use the separate synthetic customer account to place a
+booking. After another restart, sign in again (sessions are in memory)
+and verify the booking in customer history and the owner calendar.

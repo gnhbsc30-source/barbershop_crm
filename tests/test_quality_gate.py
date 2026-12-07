@@ -39,7 +39,10 @@ def test_quality_gate_rejects_empty_report(tmp_path):
         validate_report(path)
 
 
-@pytest.mark.parametrize("missing_module", ["browser_web_foundation", "browser_owner_calendar"])
+MANDATORY_BROWSER_SUITES = {"browser_web_foundation", "browser_owner_calendar", "browser_owner_setup"}
+
+
+@pytest.mark.parametrize("missing_module", sorted(MANDATORY_BROWSER_SUITES))
 def test_quality_gate_cli_rejects_missing_browser_file(tmp_path, missing_module):
     # Use a throwaway checkout shape, without moving test files in the project.
     script = tmp_path / "scripts" / "quality_gate.py"
@@ -47,7 +50,7 @@ def test_quality_gate_cli_rejects_missing_browser_file(tmp_path, missing_module)
     shutil.copyfile(Path(__file__).resolve().parents[1] / "scripts" / script.name, script)
     test_dir = tmp_path / "tests"
     test_dir.mkdir()
-    for module in {"browser_web_foundation", "browser_owner_calendar"} - {missing_module}:
+    for module in MANDATORY_BROWSER_SUITES - {missing_module}:
         (test_dir / f"{module}.py").touch()
     result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 1

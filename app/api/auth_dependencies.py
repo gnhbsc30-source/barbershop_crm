@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
+import os
 from types import MappingProxyType
 
 from fastapi import Depends, Request
@@ -45,6 +46,10 @@ async def authentication_lifespan(app):
     path = Path(database.DATABASE_PATH).absolute()
     identities = await run_in_threadpool(validate_local_startup, path, settings.environment)
     app.state.tenant_slugs = await run_in_threadpool(_read_slug_mapping, path.resolve())
+    setup_slug = os.environ.get("BARBERSHOP_DEV_SETUP_SLUG")
+    if setup_slug is not None and setup_slug not in app.state.tenant_slugs:
+        raise ValueError("INVALID_DEVELOPMENT_SETUP_SLUG")
+    app.state.setup_business_id = app.state.tenant_slugs.get(setup_slug)
     app.state.auth_database_path = path.resolve()
     app.state.auth_identities = MappingProxyType(identities)
     app.state.slot_admission = SlotAdmission()
@@ -55,7 +60,7 @@ async def authentication_lifespan(app):
     try:
         yield
     finally:
-        for attribute in ("slot_admission", "tenant_slugs", "auth_database_path", "auth_identities", "auth_sessions", "auth_limiter", "booking_contexts", "booking_searches"):
+        for attribute in ("slot_admission", "tenant_slugs", "setup_business_id", "auth_database_path", "auth_identities", "auth_sessions", "auth_limiter", "booking_contexts", "booking_searches"):
             delattr(app.state, attribute)
 
 
