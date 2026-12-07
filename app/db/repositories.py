@@ -97,7 +97,7 @@ def replace_account_credential(
     account_id: int, username: str, expected_hash: str, new_hash: str,
 ) -> bool:
     """Conditional persistence only; caller verifies identity and owns transaction."""
-    tables = {"user": "users", "customer_account": "customer_accounts"}
+    tables = {"user": "users", "staff_user": "users", "customer_account": "customer_accounts"}
     if account_kind not in tables:
         raise ValueError("INVALID_ACCOUNT_KIND")
     cursor = connection.execute(
@@ -162,6 +162,25 @@ def create_development_fixture(
         (business_id, *fixture["booking_settings"]),
     )
     return business_id
+
+
+def create_development_staff_account(
+    connection: Connection, *, business_id: int, username: str, password_hash: str,
+) -> tuple[int, int]:
+    """Link a new synthetic staff account to the first synthetic provider."""
+    staff = connection.execute(
+        "SELECT id FROM staff WHERE business_id = ? AND user_id IS NULL AND is_active = 1 ORDER BY id LIMIT 1",
+        (business_id,),
+    ).fetchone()
+    if staff is None:
+        raise ValueError("DEVELOPMENT_STAFF_NOT_AVAILABLE")
+    account_id = connection.execute(
+        "INSERT INTO users (business_id, username, password_hash, role) VALUES (?, ?, ?, 'STAFF')",
+        (business_id, username, password_hash),
+    ).lastrowid
+    connection.execute("UPDATE staff SET user_id = ? WHERE business_id = ? AND id = ?",
+                       (account_id, business_id, staff["id"]))
+    return account_id, staff["id"]
 
 
 def get_development_fixture_snapshot(connection: Connection, business_id: int) -> dict[str, Any]:
@@ -459,6 +478,32 @@ def create_appointment(
         )
 
     return appointment_id
+
+def get_active_staff_membership_id(
+    connection: Connection, *, business_id: int, user_id: int,
+) -> int | None:
+    """Resolve a staff ID for a verified employee account in its own business.
+
+    Business and user IDs must come from verified identity, not request data.
+    This is a membership lookup, not permission to act on an appointment.
+    Query fresh on each use; callers performing a write must resolve the
+    membership within that write's transaction.
+    """
+    if type(business_id) is not int or type(user_id) is not int or min(business_id, user_id) <= 0:
+        return None
+    row = connection.execute(
+        """
+        SELECT s.id
+        FROM users AS u
+        JOIN staff AS s ON s.business_id = u.business_id AND s.user_id = u.id
+        JOIN businesses AS b ON b.id = u.business_id
+        WHERE u.business_id = ? AND u.id = ? AND u.role = 'STAFF'
+          AND u.is_active = 1 AND s.is_active = 1 AND b.is_active = 1
+        """,
+        (business_id, user_id),
+    ).fetchone()
+    return int(row[0]) if row is not None else None
+
 
 def get_staff(
     connection: Connection,

@@ -121,6 +121,12 @@ def require_owner(context: SessionContext = Depends(require_authenticated_sessio
     return context
 
 
+def require_staff(context: SessionContext = Depends(require_authenticated_session)) -> SessionContext:
+    if context.principal.role is not PrincipalRole.STAFF:
+        raise AuthHTTPError(403, "FORBIDDEN")
+    return context
+
+
 def require_customer(context: SessionContext = Depends(require_authenticated_session)) -> SessionContext:
     if context.principal.role is not PrincipalRole.CUSTOMER:
         raise AuthHTTPError(403, "FORBIDDEN")

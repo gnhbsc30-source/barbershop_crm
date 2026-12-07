@@ -7,6 +7,7 @@ import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
+import {StaffCalendar} from './staff-calendar';
 import type {OwnerCalendarView} from './owner-calendar';
 import {OwnerBooking} from './owner-booking';
 import {OwnerDetail} from './owner-detail';
@@ -257,7 +258,7 @@ function App() {
   }
   const guarded = page !== '' && page !== 'login';
   const matched = session && tenant?.session === session ? tenant.status : undefined;
-  const allowedRole = owner ? 'OWNER' : 'CUSTOMER';
+  const allowedRole = owner ? 'OWNER' : page === 'staff/calendar' ? 'STAFF' : 'CUSTOMER';
   const booking = page === 'book' || page === 'book/availability';
   const detailId = /^(?:owner\/)?appointments\/(.+)$/.exec(page)?.[1];
   let validDetail = true;
@@ -296,14 +297,18 @@ function App() {
             <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
             <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>
             <a href={base + '/appointments'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>התורים שלי</a>
-          </> : <>
+          </> : session.principal.role === 'STAFF' ?
+            <a href={base + '/staff/calendar'}>היומן שלי</a>
+          : <>
             <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
             <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
             <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
             <OwnerLink base={base} target="owner/setup" navigate={navigateOwner}>הגדרות המספרה</OwnerLink>
           </>}
         </nav>
-        {booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
+        {session.principal.role === 'STAFF' ?
+          <StaffCalendar key={session.principal.subject} slug={slug} today={ownerToday} onSessionLost={loseSession}/>
+          : booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
           onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
           onBookingGuard={active => { bookingGuard.current = active ? session.csrf_token : null; }}/>
           : page === 'appointments' ? <CustomerAppointments slug={slug} csrfToken={session.csrf_token} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {
