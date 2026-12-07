@@ -8,12 +8,13 @@ import re
 import sqlite3
 import unicodedata
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth_dependencies import AuthHTTPError
-from app.api.booking_dependencies import positive_query, query_keys, read_customer_body
+from app.api.booking_dependencies import positive_query, query_keys, read_customer_body, require_customer_post
+from app.api.auth_dependencies import require_authenticated_session
 from app.api.customer_booking import booking_day
 from app.api.customer_booking_models import Confirmation, SlotRequest, StrictModel, request_contract
 from app.core import booking_clock
@@ -24,12 +25,13 @@ from app.services.appointments import AppointmentBookingError
 from app.services.available_slots import available_slots
 from app.services.booking_confirmation import BookingConfigurationError
 from app.services.guest_booking import GuestBooking
+from app.services.guest_claim import ClaimError, GuestClaim
 from app.services.owner_setup import customer_booking_open
 
 router = APIRouter(prefix="/api/v1/public/businesses/{slug}/barbers/{handle}/guest")
 AttemptKey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)]
 _lock = Lock()
-_limits = {"read": 120, "book": 12, "resolve": 24}
+_limits = {"read": 120, "book": 12, "resolve": 24, "claim": 30}
 # The supported launcher is loopback-only. Bound anonymous work for the whole
 # process; production needs its own distributed/per-client abuse controls.
 _budget = {}
@@ -55,12 +57,35 @@ class Book(SlotRequest):
     @field_validator("phone")
     @classmethod
     def clean_phone(cls, value):
-        if not re.fullmatch(r"\+?[0-9 ()-]+", value):
-            raise ValueError("INVALID_PHONE")
-        digits = re.sub(r"[^0-9]", "", value)
-        if not 8 <= len(digits) <= 15:
-            raise ValueError("INVALID_PHONE")
-        return ("+" if value.startswith("+") else "") + digits
+        return normalized_phone(value)
+
+
+def normalized_phone(value):
+    if not re.fullmatch(r"\+?[0-9 ()-]+", value):
+        raise ValueError("INVALID_PHONE")
+    digits = re.sub(r"[^0-9]", "", value)
+    if not 8 <= len(digits) <= 15:
+        raise ValueError("INVALID_PHONE")
+    return ("+" if value.startswith("+") else "") + digits
+
+
+class ClaimStart(StrictModel):
+    invitation: AttemptKey
+    phone: Annotated[str, Field(min_length=8, max_length=24)]
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value):
+        return normalized_phone(value)
+
+
+class ClaimVerify(StrictModel):
+    invitation: AttemptKey
+    code: Annotated[str, Field(pattern=r"^[0-9]{6}$", min_length=6, max_length=6)]
+
+
+class ClaimSignup(ClaimVerify):
+    access_code: Annotated[str, Field(min_length=60, max_length=60)]
 
 
 def admit(kind):
@@ -150,7 +175,9 @@ async def booking(request: Request, slug: str, handle: str):
         request, Book, unique_members=True,
         field_error_codes={"name": "INVALID_GUEST_NAME", "phone": "INVALID_GUEST_PHONE"},
     )
-    return await run_in_threadpool(scoped, request, slug, handle, lambda service, check: service.book(data, check), mode="book")
+    return await run_in_threadpool(scoped, request, slug, handle,
+        lambda service, check: service.book(data, check, offer_claim=(
+            service.business_id == request.app.state.registration_business_id)), mode="book")
 
 
 @router.post("/resolve", openapi_extra=request_contract(Resolve))
@@ -158,3 +185,59 @@ async def resolve(request: Request, slug: str, handle: str):
     write_headers(request)
     data = await read_customer_body(request, Resolve, unique_members=True)
     return await run_in_threadpool(scoped, request, slug, handle, lambda service, _: service.resolve_attempt(data), mode="resolve")
+
+
+def claim_operation(request, slug, handle, data, operation):
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", handle) or int(handle) > 2**63-1:
+        raise AuthHTTPError(404, "RESOURCE_NOT_FOUND")
+    business = request.app.state.registration_business_id
+    if business is None:
+        raise AuthHTTPError(404, "RESOURCE_NOT_FOUND")
+    admit("claim")
+    try:
+        with closing(open_development_database(request.app.state.auth_database_path)) as connection:
+            current = public_business(connection, request.app.state.tenant_slugs, slug)
+            if not current or current["id"] != business:
+                raise AuthHTTPError(404, "RESOURCE_NOT_FOUND")
+            return operation(GuestClaim(connection, business, int(handle), data.invitation), business)
+    except ClaimError as error:
+        raise AuthHTTPError(409, error.code) from None
+    except (BookingConfigurationError, sqlite3.OperationalError):
+        raise AuthHTTPError(503, "BOOKING_SERVICE_UNAVAILABLE") from None
+
+
+@router.post("/claim/challenge")
+async def claim_challenge(request: Request, slug: str, handle: str):
+    write_headers(request)
+    data = await read_customer_body(request, ClaimStart, unique_members=True)
+    # Intentional synthetic transport. It is unavailable unless the launcher
+    # enabled a provisioned fixture salon. No SMS provider is configured.
+    return await run_in_threadpool(claim_operation, request, slug, handle, data,
+        lambda service, _: {"demo_code": service.start(data.phone)})
+
+
+@router.post("/claim/signup")
+async def claim_signup(request: Request, slug: str, handle: str):
+    write_headers(request)
+    data = await read_customer_body(request, ClaimSignup, unique_members=True)
+
+    def finish(service, _):
+        service.finish(data.code, credentials=data.access_code)
+        return {"claimed": True}
+
+    return await run_in_threadpool(claim_operation, request, slug, handle, data, finish)
+
+
+@router.post("/claim/account")
+async def claim_account(request: Request, slug: str, handle: str, context=Depends(require_customer_post)):
+    data = await read_customer_body(request, ClaimVerify, unique_members=True)
+
+    def finish(service, business):
+        fresh = require_authenticated_session(request)
+        if fresh != context or fresh.principal.business_id != business:
+            raise AuthHTTPError(404, "RESOURCE_NOT_FOUND")
+        account = int(fresh.principal.subject.split(":")[1])
+        service.finish(data.code, account=(account, fresh.principal.customer_id, fresh.credential_fingerprint))
+        return {"claimed": True}
+
+    return await run_in_threadpool(claim_operation, request, slug, handle, data, finish)

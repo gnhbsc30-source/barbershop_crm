@@ -15,9 +15,9 @@ from app.core.tenant_slugs import local_slug_mapping
 from app.core.slot_admission import SlotAdmission
 from app.core.local_security import validate_local_startup
 from app.core.booking_search_ownership import BookingSearchOwnership
-from app.db import database
+from app.db import database, guest_claims
 from app.services.authentication import (
-    AuthenticationError, PrincipalRole, authenticate_access_code_with_fingerprint,
+    AuthenticationError, IdentityReference, PrincipalRole, authenticate_access_code_with_fingerprint, parse_access_code,
     resolve_identity_with_fingerprint,
 )
 from app.services.alternative_selection import InMemoryAlternativeSelectionContextStore
@@ -50,6 +50,11 @@ async def authentication_lifespan(app):
     if setup_slug is not None and setup_slug not in app.state.tenant_slugs:
         raise ValueError("INVALID_DEVELOPMENT_SETUP_SLUG")
     app.state.setup_business_id = app.state.tenant_slugs.get(setup_slug)
+    registration_slug = os.environ.get("BARBERSHOP_DEV_REGISTRATION_SLUG")
+    app.state.registration_business_id = app.state.tenant_slugs.get(registration_slug)
+    allowed = {ref.business_id for ref in identities.values() if ref.account_kind == "user"}
+    if registration_slug is not None and app.state.registration_business_id not in allowed:
+        raise ValueError("INVALID_DEVELOPMENT_REGISTRATION_SLUG")
     app.state.auth_database_path = path.resolve()
     app.state.auth_identities = MappingProxyType(identities)
     app.state.slot_admission = SlotAdmission()
@@ -60,16 +65,22 @@ async def authentication_lifespan(app):
     try:
         yield
     finally:
-        for attribute in ("slot_admission", "tenant_slugs", "setup_business_id", "auth_database_path", "auth_identities", "auth_sessions", "auth_limiter", "booking_contexts", "booking_searches"):
+        for attribute in ("slot_admission", "tenant_slugs", "setup_business_id", "registration_business_id", "auth_database_path", "auth_identities", "auth_sessions", "auth_limiter", "booking_contexts", "booking_searches"):
             delattr(app.state, attribute)
 
 
 def login_verified_session(app, access_code: str, previous_token: str | None):
     try:
         with closing(database.open_development_database(app.state.auth_database_path)) as connection:
-            principal, fingerprint = authenticate_access_code_with_fingerprint(
-                connection, access_code, app.state.auth_identities,
-            )
+            identities = app.state.auth_identities
+            business = app.state.registration_business_id
+            if business is not None:
+                selector, _ = parse_access_code(access_code)
+                if selector not in identities:
+                    rows = guest_claims.demo_accounts(connection, business, selector=selector)
+                    if len(rows) == 1:
+                        identities = {selector: IdentityReference("customer_account", business, rows[0]["id"])}
+            principal, fingerprint = authenticate_access_code_with_fingerprint(connection, access_code, identities)
     except AuthenticationError:
         # A failed login must not clear or invalidate an existing valid session.
         raise AuthHTTPError(401, "INVALID_CREDENTIALS") from None
@@ -87,10 +98,17 @@ def require_authenticated_session(request: Request) -> SessionContext:
         matches = [(selector, reference) for selector, reference in request.app.state.auth_identities.items()
                    if reference.business_id == context.principal.business_id
                    and f"{reference.account_kind}:{reference.account_id}" == context.principal.subject]
-        if len(matches) != 1:
-            raise AuthenticationError()
-        selector, reference = matches[0]
         with closing(database.open_development_database(request.app.state.auth_database_path)) as connection:
+            business = request.app.state.registration_business_id
+            prefix = "customer_account:"
+            if (not matches and business == context.principal.business_id
+                    and context.principal.role is PrincipalRole.CUSTOMER
+                    and context.principal.subject.startswith(prefix)):
+                rows = guest_claims.demo_accounts(connection, business, account_id=int(context.principal.subject[len(prefix):]))
+                matches = [(row["username"], IdentityReference("customer_account", business, row["id"])) for row in rows]
+            if len(matches) != 1:
+                raise AuthenticationError()
+            selector, reference = matches[0]
             principal, fingerprint = resolve_identity_with_fingerprint(
                 connection, reference, expected_selector=selector,
             )

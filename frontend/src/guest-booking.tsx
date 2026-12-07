@@ -3,13 +3,14 @@ import type {FormEvent} from 'react';
 import {api, ApiError} from './api';
 import {businessDay} from './owner-date';
 import {encodeJson} from './transport';
+import {GuestClaim} from './guest-claim';
 import type {ResourceId} from './transport';
 
 type Catalog = {services: {service_id: ResourceId; name: string}[]};
 type Terms = {items: {service_id: ResourceId; service_name: string; price: string; duration_minutes: number}[];
   total_price: string; total_duration_minutes: number; currency: 'ILS'};
 type Slots = Terms & {slots: {start_datetime: string; end_datetime: string}[]};
-type Receipt = {start_datetime: string | null};
+type Receipt = {start_datetime: string | null; claim_invitation?: string};
 const keyFor = (slug: string, staff: string) => 'barbershop-guest-pending:' + slug + ':' + staff;
 
 export function pendingGuestAttempt(slug: string, staff: string) {
@@ -47,6 +48,7 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
   const [time, setTime] = useState('');
   const [pending, setPending] = useState(() => pendingGuestAttempt(slug, handle));
   const [saved, setSaved] = useState<string>();
+  const [invitation, setInvitation] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // Deliberately keep contact input in this checkout only, never browser storage.
@@ -103,6 +105,7 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
     if (receipt.start_datetime) {
       setGuestName('');
       setGuestPhone('');
+      setInvitation(receipt.claim_invitation);
       setSaved(receipt.start_datetime);
     } else {
       setError('הניסיון הקודם לא נשמר. אפשר לבחור שעה מחדש.');
@@ -169,8 +172,11 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
     {saved ? <>
       <h3 tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
       <p>תאריך ושעה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
-      <p>ההרשמה אינה חובה. חשבון יאפשר לנהל תורים עתידיים; פתיחת חשבון עדיין לא זמינה בסביבת ההדגמה.</p>
-      <button type="button" onClick={onExit}>חזרה לקישור הספר</button>
+      {invitation ? <GuestClaim path={path} invitation={invitation}
+        historyUrl={'/b/' + encodeURIComponent(slug) + '/appointments'} onExit={onExit}/> : <>
+        <p>ההרשמה אינה חובה. חשבון יאפשר לנהל תורים עתידיים.</p>
+        <button type="button" onClick={onExit}>חזרה לקישור הספר</button>
+      </>}
     </> : pending ? <>
       <h3 tabIndex={-1} ref={resultHeading}>{busy ? 'בודקים את ההזמנה…' : 'בדיקת אישור התור'}</h3>
       <button type="button" disabled={busy} onClick={resolve}>לבדוק אם התור נשמר</button>

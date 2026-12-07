@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS demo_guest_claims (
+    business_id INTEGER NOT NULL,
+    staff_id INTEGER NOT NULL,
+    appointment_id INTEGER NOT NULL,
+    guest_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    code_tag TEXT,
+    code_until INTEGER,
+    remaining INTEGER NOT NULL DEFAULT 0,
+    sends INTEGER NOT NULL DEFAULT 0,
+    account_id INTEGER,
+    claimed_customer_id INTEGER,
+    created_account INTEGER NOT NULL DEFAULT 0 CHECK (created_account IN (0,1)),
+    PRIMARY KEY (business_id, appointment_id),
+    UNIQUE (business_id, token_hash),
+    CHECK ((account_id IS NULL) = (claimed_customer_id IS NULL)),
+    FOREIGN KEY (business_id, staff_id) REFERENCES staff(business_id,id),
+    FOREIGN KEY (business_id, appointment_id) REFERENCES appointments(business_id,id),
+    FOREIGN KEY (business_id, guest_id) REFERENCES customers(business_id,id),
+    FOREIGN KEY (business_id, account_id) REFERENCES customer_accounts(business_id,id),
+    FOREIGN KEY (business_id, claimed_customer_id) REFERENCES customers(business_id,id)
+)

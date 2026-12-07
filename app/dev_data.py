@@ -15,7 +15,7 @@ import sys
 from typing import TextIO
 
 from app.core.config import settings
-from app.db import database, repositories, owner_setup
+from app.db import database, guest_claims, repositories, owner_setup
 from app.services.authentication import (
     IdentityReference, generate_access_code,
     hash_access_secret, parse_access_code, resolve_principal,
@@ -146,9 +146,17 @@ def validate_development_data(path: Path, *, environment: str) -> dict[str, Iden
                     raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
                 expected = {**expected, **{key: published[key] for key in owner_setup.MUTABLE_FIXTURE_KEYS}}
             seed_ids = {row["id"] for row in expected["customers"]}
+            # Only additional synthetic accounts tied to a recorded guest claim
+            # are allowed. Seed accounts and all other identities remain pinned.
+            claimed = guest_claims.demo_accounts(connection, manifest["business_id"])
+            demo_customers = {row["customer_id"] for row in claimed}
+            demo_accounts = {row["id"] for row in claimed}
+            if demo_customers & seed_ids or demo_accounts & {row["id"] for row in expected["customer_accounts"]}:
+                raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")
+            actual["customer_accounts"] = [row for row in actual["customer_accounts"] if row["id"] not in demo_accounts]
             linked_ids = {row["customer_id"] for row in actual["customer_accounts"]}
             for row in actual["customers"]:
-                if row["id"] not in seed_ids and (
+                if row["id"] not in seed_ids | demo_customers and (
                     row["customer_type"] != "GUEST" or row["id"] in linked_ids
                 ):
                     raise DevelopmentDataError("DEVELOPMENT_DATA_INCONSISTENT")

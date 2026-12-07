@@ -234,6 +234,7 @@ function App() {
   async function logout() {
     if (!session || actionPending.current) return;
     bookingGuard.current = null;
+    setGuestOpen(undefined);
     ownerAttemptInFlight.current = undefined;
     setOwnerSaved(undefined);
     restoreRequest.current?.abort();
@@ -303,7 +304,8 @@ function App() {
         <a href={base + '/book'}>לכל הספרים</a>
       </section>
       : logoutPending ? <p role="status">האזור האישי מוסתר עד שהיציאה תושלם.</p>
-      : !session && barberHandle && (guestOpen === barberKey || pendingGuest) ?
+      : barberHandle && ((guestOpen === barberKey && (!session || (session.principal.role === 'CUSTOMER' && matched !== 'mismatch'))) ||
+        (!session && pendingGuest)) ?
         <GuestBooking key={barberKey} slug={slug} handle={barberHandle} name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
