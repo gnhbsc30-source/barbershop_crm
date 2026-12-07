@@ -32,12 +32,19 @@ class CustomerBooking:
         self.business_id = principal.business_id
         self.appointments = AppointmentService(connection)
 
-    def services(self):
+    def services(self, staff_id=None):
+        if staff_id is None:
+            rows = repositories.list_active_services(self.connection, self.business_id)
+        else:
+            with read_snapshot(self.connection):
+                if not repositories.get_bookable_staff_identity(self.connection, self.business_id, staff_id):
+                    raise AppointmentBookingError("STAFF_NOT_FOUND")
+                rows = repositories.list_staff_booking_services(self.connection, self.business_id, staff_id)
         return {"services": [
             {"service_id": row["id"], "name": row["name"], "description": row["description"],
              "default_duration_minutes": row["default_duration_minutes"],
              "default_price": format_cents(real_to_cents(row["default_price"]))}
-            for row in repositories.list_active_services(self.connection, self.business_id)
+            for row in rows
         ]}
 
     def validate_services(self, service_ids):

@@ -24,8 +24,13 @@ router = APIRouter(prefix="/api/v1/customer")
 
 @router.get("/services", response_model=CatalogResponse)
 def services(request: Request, context=Depends(require_customer)):
-    query_keys(request)
-    return execute_booking(request, context, lambda service: service.services(), response_model=CatalogResponse, new_booking=True)
+    query_keys(request, allowed=("staff_id",))
+    raw = request.query_params.get("staff_id")
+    if raw is not None and raw.startswith("0"):
+        raise AuthHTTPError(422, "INVALID_REQUEST")
+    staff_id = positive_query(raw) if raw is not None else None
+    return execute_booking(request, context, lambda service: service.services(staff_id),
+                           response_model=CatalogResponse, new_booking=True)
 
 
 @router.get("/staff", response_model=StaffResponse)

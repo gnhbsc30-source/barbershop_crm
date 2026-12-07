@@ -105,3 +105,75 @@ def test_second_business_owner_cannot_enter_first_business(two_businesses, monke
         monkeypatch.setattr(OwnerAppointments, "booking_options",
                             lambda *args: pytest.fail("tenant mismatch reached owner service"))
         assert client.get("/api/v1/owner/booking-options", headers={"X-Barbershop-Slug": "first"}).status_code == 404
+
+
+def test_personal_barber_identity_is_public_narrow_and_business_scoped(two_businesses):
+    path, _ = two_businesses
+    execute(path, "UPDATE staff SET phone='0501234567', email='internal@example.test' WHERE id=1")
+    execute(path, "INSERT INTO staff (id,business_id,name) VALUES (20,2,'Other barber')")
+    with browser() as client:
+        first = "/api/v1/public/businesses/first/barbers/"
+        public = client.get(first + "1")
+        assert public.status_code == 200
+        assert public.json() == {"staff_id": 1, "staff_name": "Synthetic Barber A"}
+        assert public.headers["cache-control"] == "no-store"
+        for suffix in ("20", "01", "9223372036854775808", "missing"):
+            assert client.get(first + suffix).json() == {"error": {"code": "RESOURCE_NOT_FOUND"}}
+        assert client.get("/api/v1/public/businesses/other/barbers/1").status_code == 404
+        assert client.get(first + "1?staff_id=2").status_code == 422
+        execute(path, "UPDATE staff SET name='Renamed staff' WHERE id=1")
+        assert client.get(first + "1").json()["staff_name"] == "Renamed staff"
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=1")
+        assert client.get(first + "1").status_code == 404
+        execute(path, "UPDATE staff_services SET is_active=1 WHERE staff_id=1")
+        execute(path, "UPDATE staff SET is_active=0 WHERE id=1")
+        assert client.get(first + "1").status_code == 404
+
+
+def test_personal_catalog_filters_services_without_changing_booking_auth(two_businesses):
+    path, codes = two_businesses
+    with browser() as client:
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=1 AND service_id=2")
+        route = "/api/v1/customer/services"
+        cookies_required = client.get(route + "?staff_id=1")
+        assert cookies_required.status_code == 401
+        assert login(client, codes["CUSTOMER"]).status_code == 200
+        hdr = {"X-Barbershop-Slug": "first"}
+        response = client.get(route + "?staff_id=1", headers=hdr)
+        assert response.status_code == 200, response.text
+        assert [service["service_id"] for service in response.json()["services"]] == [1]
+        assert len(client.get(route, headers=hdr).json()["services"]) == 2
+        assert len(client.get(route + "?staff_id=2", headers=hdr).json()["services"]) == 2
+        assert client.get(route + "?staff_id=01", headers=hdr).status_code == 422
+        assert client.get(route + "?staff_id=1&staff_id=2", headers=hdr).status_code == 422
+        assert client.get(route + "?staff_id=1", headers={"X-Barbershop-Slug": "other"}).status_code == 404
+        assert client.get(route + "?staff_id=99", headers=hdr).status_code == 404
+        execute(path, "UPDATE services SET is_active=0 WHERE id=1")
+        assert client.get(route + "?staff_id=1", headers=hdr).status_code == 404
+
+
+def test_owner_lists_only_shareable_links_without_changing_regular_staff_choices(two_businesses):
+    path, codes = two_businesses
+    with browser() as client:
+        links = "/api/v1/owner/booking-links"
+        public = "/api/v1/public/businesses/first/barbers/"
+        assert client.get(links).status_code == 401
+        assert login(client, codes["CUSTOMER"]).status_code == 200
+        assert client.get(links).status_code == 403
+        assert login(client, codes["OWNER"]).status_code == 200
+        assert client.get(links, headers={"X-Barbershop-Slug": "other"}).status_code == 404
+
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=1")
+        result = client.get(links, headers={"X-Barbershop-Slug": "first"})
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json() == {"staff": [client.get(public + "2").json()]}
+        assert result.json()["staff"] == [{"staff_id": 2, "staff_name": "Synthetic Barber B"}]
+        assert client.get(public + "1").status_code == 404
+        assert {row["staff_id"] for row in client.get("/api/v1/owner/booking-options").json()["staff"]} == {1, 2}
+
+        execute(path, "UPDATE staff SET is_active=0 WHERE id=2")
+        assert client.get(links).json() == {"staff": []}
+        assert client.get(public + "2").status_code == 404
+        execute(path, "UPDATE staff_services SET is_active=1 WHERE staff_id=1")
+        assert client.get(links).json() == {"staff": [client.get(public + "1").json()]}

@@ -67,3 +67,16 @@ Keep the issued access codes private. With that same database configured and
 `BARBERSHOP_DEV_SLUGS='{"demo":1}'`, start the supported local launcher and open
 `http://127.0.0.1:8000/b/demo/staff/calendar`. The staff view is read only.
 Existing datasets are never upgraded or reset by this flag.
+
+### Personal barber booking links
+
+The owner calendar lists copyable personal links for team members. A link is
+tenant scoped, e.g. `/b/demo/book/barber/2`; its non-secret staff-record ID is
+stable when a display name changes. A link for a missing, inactive or
+non-bookable barber is unavailable, and never silently selects someone else.
+Only the selected barber's public display name and booking ID are available
+before sign-in. Signed-in customers see only that barber's eligible services
+and slots, with alternatives for that barber provided by the existing ranking
+engine. They may explicitly return to general booking to use another barber.
+Availability, quotes, CSRF, account checks and booking writes remain under the
+existing contracts. This stage does not enable guest booking or publishing.

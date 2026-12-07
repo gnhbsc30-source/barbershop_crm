@@ -5,6 +5,7 @@ import {createRoot} from 'react-dom/client';
 import {api, ApiError} from './api';
 import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
+import type {Staff} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
 import {StaffCalendar} from './staff-calendar';
@@ -39,6 +40,11 @@ function App() {
   const ownerAttemptInFlight = useRef<string | undefined>(undefined);
   const slug = decodeURIComponent(window.location.pathname.split('/')[2]);
   const base = '/b/' + encodeURIComponent(slug);
+  const barberRoute = /^book\/barber\/([1-9][0-9]{0,18})(\/availability)?$/.exec(page);
+  const barberHandle = barberRoute?.[1];
+  const [barberResult, setBarberResult] = useState<{key: string; staff?: Staff; failure?: 'missing' | 'error'}>();
+  const barberKey = barberHandle ? slug + '/' + barberHandle : '';
+  const barber = barberResult?.key === barberKey ? barberResult : undefined;
   const restoreRequest = useRef<AbortController | null>(null);
   const actionPending = useRef(false);
   const revalidationPending = useRef(false);
@@ -68,6 +74,19 @@ function App() {
       );
     return () => controller.abort();
   }, [slug]);
+
+  useEffect(() => {
+    if (!barberHandle) return;
+    const controller = new AbortController();
+    api<Staff>('/public/businesses/' + encodeURIComponent(slug) + '/barbers/' + barberHandle, {signal: controller.signal}).then(
+      staff => { if (!controller.signal.aborted) setBarberResult({key: barberKey, staff}); },
+      failure => {
+        if (!controller.signal.aborted) setBarberResult({key: barberKey,
+          failure: failure instanceof ApiError && failure.status === 404 ? 'missing' : 'error'});
+      },
+    );
+    return () => controller.abort();
+  }, [barberHandle, barberKey, slug]);
 
   useEffect(() => {
     if (!session) return;
@@ -259,7 +278,7 @@ function App() {
   const guarded = page !== '' && page !== 'login';
   const matched = session && tenant?.session === session ? tenant.status : undefined;
   const allowedRole = owner ? 'OWNER' : page === 'staff/calendar' ? 'STAFF' : 'CUSTOMER';
-  const booking = page === 'book' || page === 'book/availability';
+  const booking = page === 'book' || page === 'book/availability' || !!barberRoute;
   const detailId = /^(?:owner\/)?appointments\/(.+)$/.exec(page)?.[1];
   let validDetail = true;
   if (detailId) {
@@ -275,10 +294,16 @@ function App() {
     {!business ? <p role="status">טוענים את פרטי המספרה…</p>
       : business.status === 'missing' ? <p role="alert">המספרה לא נמצאה.</p>
       : business.status === 'error' ? <p role="alert">לא ניתן לטעון את פרטי המספרה.</p>
+      : barberHandle && !barber && !needsBookingCheck ? <p role="status">טוענים את קישור הספר…</p>
+      : barberHandle && barber?.failure && !needsBookingCheck ? <section>
+        <p role="alert">{barber.failure === 'missing' ? 'הקישור לספר הזה לא זמין.' : 'לא ניתן לטעון את קישור הספר כרגע.'}</p>
+        <a href={base + '/book'}>לכל הספרים</a>
+      </section>
       : logoutPending ? <p role="status">האזור האישי מוסתר עד שהיציאה תושלם.</p>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
         <h2>כניסה לסביבת פיתוח</h2>
+        {barber?.staff && <p>קביעת תור אצל <bdi>{barber.staff.staff_name}</bdi></p>}
         <label htmlFor="access-code">קוד גישה</label>
         <input id="access-code" name="access_code" type="password" dir="ltr" autoComplete="off" required minLength={60} maxLength={60}/>
         <button disabled={busy || retryDelay > 0}>כניסה</button>
@@ -308,7 +333,8 @@ function App() {
         </nav>
         {session.principal.role === 'STAFF' ?
           <StaffCalendar key={session.principal.subject} slug={slug} today={ownerToday} onSessionLost={loseSession}/>
-          : booking ? <Customer key={bookingHistoryRevision} slug={slug} availability={page === 'book/availability'} navigate={navigate}
+          : booking ? <Customer key={bookingHistoryRevision + ':' + (barberHandle ?? '')} slug={slug}
+          barber={barber?.staff} availability={page === 'book/availability' || !!barberRoute?.[2]} navigate={navigate}
           onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
           onBookingGuard={active => { bookingGuard.current = active ? session.csrf_token : null; }}/>
           : page === 'appointments' ? <CustomerAppointments slug={slug} csrfToken={session.csrf_token} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {

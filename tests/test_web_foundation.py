@@ -14,6 +14,9 @@ def test_web_serves_known_routes_only(tmp_path, monkeypatch):
     web.install_web(local)
     client = TestClient(local)
     assert client.get("/b/example/book/availability").status_code == 200
+    assert client.get("/b/example/book/barber/1").status_code == 200
+    assert client.get("/b/example/book/barber/1/availability").status_code == 200
+    assert client.get("/b/example/book/barber/01").status_code == 404
     assert client.get("/b/example/staff/calendar").status_code == 200
     assert client.get("/b/example/staff/settings").status_code == 404
     assert client.head("/b/example").content == b""

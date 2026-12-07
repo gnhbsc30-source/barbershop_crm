@@ -3,9 +3,10 @@ import {ApiError, customerApi, customerPost} from './api';
 import {resourceId, slotQuery} from './transport';
 import type {ResourceId} from './transport';
 import {CustomerRescheduling} from './customer-rescheduling';
+import {personalBookingPage} from './booking-link';
 
 type Service = {service_id: ResourceId; name: string};
-type Staff = {staff_id: ResourceId; staff_name: string};
+export type Staff = {staff_id: ResourceId; staff_name: string};
 type Slot = {start_datetime: string; end_datetime: string};
 type Item = {service_id: ResourceId; service_name: string; duration_minutes: number; price: string};
 type Quote = Slot & {staff_id: ResourceId; staff_name: string; items: Item[]; total_duration_minutes: number; total_price: string; currency: 'ILS'};
@@ -105,8 +106,8 @@ function AlternativeOptions({results, onSelect}: {results: Alternatives; onSelec
   </section>;
 }
 
-function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, onUncertain, onBookingGuard, staffId, services, onRefresh, openHistory}:
-  BookingProps & {query: string; date: string; staffId: ResourceId; services: ResourceId[]; onRefresh: () => void; openHistory: () => void}) {
+function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, onUncertain, onBookingGuard, staffId, services, onRefresh, openHistory, personal}:
+  BookingProps & {query: string; date: string; staffId: ResourceId; services: ResourceId[]; onRefresh: () => void; openHistory: () => void; personal: boolean}) {
   const result = useCustomerRead<{slots: Slot[]}>(slug, '/available-slots?' + query, onSessionLost);
   const [selection, setSelection] = useState('');
   const [preferred, setPreferred] = useState('');
@@ -153,12 +154,14 @@ function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, o
         const {requested_availability: preview, alternatives} = await customerPost<Search>(slug, '/booking-searches', csrfToken,
           {...request(start), include_alternatives: action.alternatives}, controller.signal);
         if (controller.signal.aborted) return;
+        const options = alternatives?.options.filter(option => !personal || option.staff_id === staffId) ?? [];
         if (preview.available && preview.quote) setCheckout({kind: 'review', quote: preview.quote});
-        else if (alternatives?.search_id && alternatives.options.length) setCheckout({
-          kind: 'options', results: {searchId: alternatives.search_id, requested: start, options: alternatives.options},
+        else if (alternatives?.search_id && options.length) setCheckout({
+          kind: 'options', results: {searchId: alternatives.search_id, requested: start, options},
         });
         else setCheckout({kind: 'conflict', message: action.alternatives
-          ? 'לא נמצאו חלופות בטווח החיפוש. אפשר לנסות יום או איש צוות אחרים.'
+          ? personal ? 'לא נמצאו חלופות אצל הספר הזה. אפשר לנסות תאריך אחר או לעבור לכל הספרים.'
+            : 'לא נמצאו חלופות בטווח החיפוש. אפשר לנסות יום או איש צוות אחרים.'
           : 'השעה שבחרתם כבר לא פנויה. רעננו את השעות או חפשו חלופות.',
           alternativeRetry: action.alternatives ? undefined : start});
       }
@@ -269,26 +272,30 @@ function businessToday() {
   return [parts.year, parts.month, parts.day].join('-');
 }
 
-function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy, onBusy, onUncertain, onBookingGuard, openHistory}: BookingProps & {
-  services: ResourceId[]; busy: boolean; openHistory: () => void;
+function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy, onBusy, onUncertain, onBookingGuard, openHistory, barber}: BookingProps & {
+  services: ResourceId[]; busy: boolean; openHistory: () => void; barber?: Staff;
 }) {
   const query = new URLSearchParams(services.map(id => ['service_id', id]));
   const staff = useCustomerRead<{staff: Staff[]}>(slug, '/staff?' + query, onSessionLost);
-  const [selected, select] = useState<ResourceId | ''>('');
+  const [selection, select] = useState<ResourceId | ''>('');
+  const selected = barber?.staff_id ?? selection;
   const [date, setDate] = useState(businessToday);
   const [refresh, setRefresh] = useState(0);
   const slots = selected && /^\d{4}-\d{2}-\d{2}$/.test(date) ? slotQuery(date, selected, services) : '';
   if (staff.status !== 'ready') return <Status load={staff}/>;
+  if (barber && !staff.data.staff.some(member => member.staff_id === barber.staff_id)) {
+    return <p role="status">הספר הזה לא יכול לקבל את שילוב השירותים שנבחר. אפשר לבחור שירותים אחרים.</p>;
+  }
   if (!staff.data.staff.length) return <p role="status">אין צוות שמתאים לשילוב השירותים שנבחר.</p>;
   return <section aria-labelledby="availability-heading">
-    <h2 id="availability-heading">צוות ויום</h2>
+    <h2 id="availability-heading">{barber ? 'יום ושעה' : 'צוות ויום'}</h2>
     <div className="filters">
-      <label>איש צוות
+      {barber ? <p>אצל <bdi>{barber.staff_name}</bdi></p> : <label>איש צוות
         <select disabled={busy} value={selected} onChange={event => select(event.target.value ? resourceId(event.target.value) : '')}>
           <option value="">בחירת איש צוות</option>
           {staff.data.staff.map(item => <option key={item.staff_id} value={item.staff_id}>{item.staff_name}</option>)}
         </select>
-      </label>
+      </label>}
       <label>תאריך
         <input disabled={busy} dir="ltr" type="date" value={date} min={businessToday()} onChange={event => setDate(event.target.value)}/>
       </label>
@@ -296,17 +303,18 @@ function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy,
     {slots && selected && <>
       <button type="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>רענון שעות</button>
       <Times key={slots + '&refresh=' + refresh} slug={slug} query={slots} date={date} onSessionLost={onSessionLost}
-        staffId={selected} services={services} csrfToken={csrfToken} onBooked={onBooked} onBusy={onBusy} onUncertain={onUncertain} onBookingGuard={onBookingGuard}
+        staffId={selected} personal={!!barber} services={services} csrfToken={csrfToken} onBooked={onBooked} onBusy={onBusy} onUncertain={onUncertain} onBookingGuard={onBookingGuard}
         onRefresh={() => setRefresh(value => value + 1)} openHistory={openHistory}/>
     </>}
   </section>;
 }
 
-export function Customer({slug, availability, navigate, onSessionLost, csrfToken, needsBookingCheck, onBookingGuard}: IdentityProps & {
+export function Customer({slug, availability, navigate, onSessionLost, csrfToken, needsBookingCheck, onBookingGuard, barber}: IdentityProps & {
   availability: boolean; navigate: (page: string) => void; csrfToken: string;
-  needsBookingCheck: boolean; onBookingGuard: (active: boolean) => void;
+  needsBookingCheck: boolean; onBookingGuard: (active: boolean) => void; barber?: Staff;
 }) {
-  const catalog = useCustomerRead<{services: Service[]}>(slug, '/services', onSessionLost);
+  const root = barber ? personalBookingPage(barber.staff_id) : 'book';
+  const catalog = useCustomerRead<{services: Service[]}>(slug, '/services' + (barber ? '?staff_id=' + barber.staff_id : ''), onSessionLost);
   const [services, setServices] = useState<ResourceId[]>([]);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -327,7 +335,8 @@ export function Customer({slug, availability, navigate, onSessionLost, csrfToken
   if (catalog.status !== 'ready') return <Status load={catalog}/>;
   if (!catalog.data.services.length) return <p role="status">אין שירותים זמינים להזמנה.</p>;
   return <>
-    <h2>בחירת שירותים</h2>
+    <h2>{barber ? <>קובעים תור אצל <bdi>{barber.staff_name}</bdi></> : 'בחירת שירותים'}</h2>
+    {barber && <button type="button" disabled={busy || uncertain} onClick={() => navigate('book')}>לכל הספרים</button>}
     <fieldset disabled={busy || uncertain}>
       <legend>שירותים להזמנה</legend>
       {catalog.data.services.map(service => <label className="option" key={service.service_id}>
@@ -340,11 +349,11 @@ export function Customer({slug, availability, navigate, onSessionLost, csrfToken
         {service.name}
       </label>)}
     </fieldset>
-    {!availability && <button type="button" disabled={!services.length} onClick={() => navigate('book/availability')}>
-      לבחירת צוות ויום
+    {!availability && <button type="button" disabled={!services.length} onClick={() => navigate(root + '/availability')}>
+      {barber ? 'לבחירת יום ושעה' : 'לבחירת צוות ויום'}
     </button>}
     {availability && (services.length
-      ? <Availability key={services.join(',')} slug={slug} services={services} onSessionLost={onSessionLost}
+      ? <Availability key={services.join(',')} slug={slug} services={services} barber={barber} onSessionLost={onSessionLost}
           csrfToken={csrfToken} onBooked={setBooked} busy={busy || uncertain} onBusy={setBusy} onUncertain={() => setUncertain(true)} onBookingGuard={onBookingGuard} openHistory={() => navigate('appointments')}/>
       : <p>בחרו שירות כדי לראות שעות פנויות.</p>)}
   </>;

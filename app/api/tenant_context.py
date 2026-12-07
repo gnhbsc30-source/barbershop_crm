@@ -1,12 +1,14 @@
 """Public identity and authenticated consistency checks."""
 
 from contextlib import closing
+import re
 
 from fastapi import APIRouter, Depends, Request
 
 from app.api.auth_dependencies import AuthHTTPError, require_authenticated_session
 from app.core.tenant_slugs import SLUG, public_business, public_display_name
-from app.db.database import open_development_database
+from app.db import repositories
+from app.db.database import open_development_database, read_snapshot
 
 
 router = APIRouter(prefix="/api/v1")
@@ -43,6 +45,19 @@ def business_identity(slug: str, request: Request):
     with closing(open_development_database(request.app.state.auth_database_path)) as connection:
         business = _find(request, connection, slug)
         return {"slug": slug, "display_name": public_display_name(business)}
+
+
+@router.get("/public/businesses/{slug}/barbers/{handle}", dependencies=[Depends(_no_query)])
+def barber_identity(slug: str, handle: str, request: Request):
+    # A canonical staff-record ID is a locator, not an account or authorization.
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", handle) or int(handle) > 2**63 - 1:
+        raise AuthHTTPError(404, "RESOURCE_NOT_FOUND")
+    with closing(open_development_database(request.app.state.auth_database_path)) as connection, read_snapshot(connection):
+        business = _find(request, connection, slug)
+        staff = repositories.get_bookable_staff_identity(connection, business["id"], int(handle))
+        if staff is None:
+            raise AuthHTTPError(404, "RESOURCE_NOT_FOUND")
+        return {"staff_id": staff["id"], "staff_name": staff["name"]}
 
 
 @router.get("/auth/tenant-context/{slug}", dependencies=[Depends(_no_query)])

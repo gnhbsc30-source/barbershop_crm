@@ -826,3 +826,82 @@ def test_chromium_back_releases_pending_customer_search(two_businesses, monkeypa
             assert len(held_booking) == 1
         finally:
             chromium.close()
+
+
+def test_personal_barber_link_filters_services_and_books_only_selected_barber(two_businesses, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+    from test_auth_api import execute
+
+    path, codes = two_businesses
+    start = datetime(2027, 1, 3, 22, tzinfo=timezone.utc)
+
+    class SchedulingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz else cls(2027, 1, 4, 0)
+
+    monkeypatch.setattr(appointments, "datetime", SchedulingClock)
+    monkeypatch.setattr(availability, "datetime", SchedulingClock)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
+    href = "/b/first/book/barber/2"
+    with browser() as client, sync_playwright() as playwright:
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=2 AND service_id=2")
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=1")
+        execute(path, "UPDATE staff_services SET price=92,duration_minutes=40 WHERE staff_id=2 AND service_id=1")
+        app.state.auth_sessions = InMemorySessionStore(lambda: start)
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            context = chromium.new_context(viewport={"width": 320, "height": 800}, timezone_id="America/New_York")
+
+            def relay(route):
+                req = route.request
+                url = urlsplit(req.url)
+                if url.netloc != "127.0.0.1:8000":
+                    route.abort()
+                    return
+                response = client.request(req.method, url.path + ("?" + url.query if url.query else ""),
+                                          headers=req.all_headers(), content=req.post_data_buffer,
+                                          follow_redirects=False)
+                client.cookies.clear()
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+            context.route("**/*", relay)
+            owner_context = chromium.new_context(viewport={"width": 320, "height": 800})
+            owner_context.route("**/*", relay)
+            owner_page = owner_context.new_page()
+            owner_page.clock.install(time=start)
+            owner_page.goto(DEVELOPMENT_ORIGIN + "/b/first/owner/calendar")
+            owner_page.get_by_label("קוד גישה").fill(codes["OWNER"])
+            owner_page.get_by_role("button", name="כניסה", exact=True).click()
+            owner_page.get_by_text("קישורי הזמנה אישיים", exact=True).click()
+            expect(owner_page.get_by_role("textbox", name="קישור של Synthetic Barber B", exact=True)).to_have_value(
+                DEVELOPMENT_ORIGIN + href)
+            expect(owner_page.get_by_role("button", name="העתקת קישור של Synthetic Barber A", exact=True)).to_have_count(0)
+            expect(owner_page.get_by_role("textbox", name="קישור של Synthetic Barber A", exact=True)).to_have_count(0)
+            page = context.new_page()
+            page.clock.install(time=start)
+            page.goto(DEVELOPMENT_ORIGIN + href)
+            expect(page.get_by_text("קביעת תור אצל Synthetic Barber B")).to_be_visible()
+            page.get_by_label("קוד גישה").fill(codes["CUSTOMER"])
+            page.get_by_role("button", name="כניסה", exact=True).click()
+            expect(page.get_by_role("heading", name="קובעים תור אצל Synthetic Barber B")).to_be_visible()
+            expect(page.get_by_role("checkbox", name="Beard trim")).to_have_count(0)
+            page.get_by_role("checkbox", name="Haircut").check()
+            page.get_by_role("button", name="לבחירת יום ושעה").click()
+            expect(page).to_have_url(DEVELOPMENT_ORIGIN + href + "/availability")
+            expect(page.get_by_role("combobox", name="איש צוות")).to_have_count(0)
+            page.get_by_role("radio", name="09:00", exact=True).check()
+            page.get_by_role("button", name="לבדיקת מחיר ופרטי תור").click()
+            expect(page.get_by_text("Synthetic Barber B", exact=True).last).to_be_visible()
+            expect(page.get_by_text("40 דקות · סה״כ 92.00 ₪", exact=True)).to_be_visible()
+            page.get_by_role("button", name="אישור וקביעת תור").click()
+            expect(page.get_by_role("heading", name="התור נקבע")).to_be_visible()
+            page.get_by_role("link", name="לכל התורים שלי").click()
+            expect(page.get_by_text("Synthetic Barber B", exact=True)).to_be_visible()
+            execute(path, "UPDATE staff SET is_active=0 WHERE id=2")
+            page.goto(DEVELOPMENT_ORIGIN + href)
+            expect(page.get_by_role("alert")).to_have_text("הקישור לספר הזה לא זמין.")
+            page.get_by_role("link", name="לכל הספרים").click()
+            expect(page.get_by_role("checkbox", name="Beard trim")).to_be_visible()
+        finally:
+            chromium.close()

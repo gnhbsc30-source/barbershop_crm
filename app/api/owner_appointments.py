@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse, Response
 from app.api.auth_dependencies import AuthHTTPError, require_authenticated_session, require_csrf_session, require_owner
 from app.api.booking_dependencies import appointment_if_match, positive_query, query_keys, read_customer_body
 from app.api.calendar_params import calendar_date, cursor_key, encode_cursor
-from app.api.customer_booking_models import StrictModel, request_contract
+from app.api.customer_booking_models import PositiveID, StrictModel, request_contract
 from app.api.owner_appointment_models import (
     AppointmentDetail, BookingOptions, CalendarAppointment, CustomerPage,
     OwnerAppointmentEdit, OwnerAppointmentStatus, OwnerBooking, OwnerSlot, SlotQuote, BookingAttemptResolution, validated_phone,
@@ -32,6 +32,15 @@ class CalendarPage(StrictModel):
     business_timezone: str
     appointments: list[CalendarAppointment]
     next_cursor: str | None
+
+
+class PersonalBookingLinkStaff(StrictModel):
+    staff_id: PositiveID
+    staff_name: str
+
+
+class PersonalBookingLinks(StrictModel):
+    staff: list[PersonalBookingLinkStaff]
 
 
 def execute_owner(request, context, operation, *, scheduling=False):
@@ -79,6 +88,12 @@ def detail_response(detail, etag, *, status=200):
     if status == 201:
         headers["Location"] = f"/api/v1/owner/appointments/{value['appointment_id']}"
     return JSONResponse(value, status_code=status, headers=headers)
+
+
+@router.get("/booking-links", response_model=PersonalBookingLinks)
+def booking_links(request: Request, context=Depends(require_owner)):
+    query_keys(request)
+    return execute_owner(request, context, lambda service: service.personal_booking_links())
 
 
 @router.get("/appointments", response_model=CalendarPage)
