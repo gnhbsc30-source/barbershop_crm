@@ -21,6 +21,8 @@ export function pendingGuestAttempt(slug: string, staff: string) {
 
 function friendly(failure: unknown) {
   if (failure instanceof ApiError) {
+    if (failure.message === 'INVALID_GUEST_PHONE') return 'מספר הטלפון לא תקין. אפשר לתקן אותו ולנסות שוב.';
+    if (failure.message === 'INVALID_GUEST_NAME') return 'השם לא תקין. אפשר לתקן אותו ולנסות שוב.';
     if (failure.message === 'BOOKING_QUOTE_CHANGED') return 'המחיר או משך השירות השתנו. יש לבחור שעה ולבדוק את הפרטים שוב.';
     if (failure.message === 'APPOINTMENT_UNAVAILABLE') return 'השעה כבר לא פנויה. אפשר לבחור שעה אחרת.';
     if (failure.message === 'CUSTOMER_BOOKING_NOT_OPEN') return 'המספרה עדיין לא פתחה הזמנות.';
@@ -47,6 +49,12 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
   const [saved, setSaved] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Deliberately keep contact input in this checkout only, never browser storage.
+  const [guestName, setGuestName] = useState('');
+  const [guestPhone, setGuestPhone] = useState('');
+  const [fieldError, setFieldError] = useState<'name' | 'phone'>();
+  const nameField = useRef<HTMLInputElement>(null);
+  const phoneField = useRef<HTMLInputElement>(null);
   const [catalogError, setCatalogError] = useState('');
   const [slotError, setSlotError] = useState('');
   const inflight = useRef(false);
@@ -78,6 +86,9 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
 
   useEffect(() => { if (time) reviewHeading.current?.focus(); }, [time]);
   useEffect(() => { if (saved || pending) resultHeading.current?.focus(); }, [saved, pending]);
+  useEffect(() => {
+    if (!pending && fieldError) (fieldError === 'phone' ? phoneField : nameField).current?.focus();
+  }, [fieldError, pending]);
 
   function post<T>(endpoint: string, data: unknown) {
     return api<T>(path + endpoint, {method: 'POST', body: encodeJson(data),
@@ -89,8 +100,11 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
   }
   function finish(receipt: Receipt) {
     clearPending();
-    if (receipt.start_datetime) setSaved(receipt.start_datetime);
-    else {
+    if (receipt.start_datetime) {
+      setGuestName('');
+      setGuestPhone('');
+      setSaved(receipt.start_datetime);
+    } else {
       setError('הניסיון הקודם לא נשמר. אפשר לבחור שעה מחדש.');
       setTime('');
       setSchedule(undefined);
@@ -109,7 +123,7 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
   async function book(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inflight.current || pending || !selectedSlots || !selectedSlots.slots.some(slot => slot.start_datetime === time)) return;
-    const form = new FormData(event.currentTarget);
+    setFieldError(undefined);
     let key;
     try {
       key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -124,7 +138,7 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
     setPending(key);
     try {
       const receipt = await post<Receipt>('/booking', {
-        attempt_key: key, name: form.get('guest_name'), phone: form.get('guest_phone'),
+        attempt_key: key, name: guestName, phone: guestPhone,
         start_datetime: time, service_ids: services,
         confirmation: {currency: 'ILS', total_price: selectedSlots.total_price,
           total_duration_minutes: selectedSlots.total_duration_minutes,
@@ -135,6 +149,8 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
     } catch (failure) {
       if (failure instanceof ApiError && [403, 404, 409, 413, 415, 422, 429].includes(failure.status) && failure.message !== 'GUEST_ATTEMPT_NOT_REUSABLE') {
         clearPending();
+        if (failure.message === 'INVALID_GUEST_PHONE') setFieldError('phone');
+        if (failure.message === 'INVALID_GUEST_NAME') setFieldError('name');
         if (failure.status === 409 || failure.status === 404) {
           setTime('');
           setSchedule(undefined);
@@ -149,7 +165,7 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
 
   return <section aria-labelledby="guest-title">
     <h2 id="guest-title">קביעת תור בלי הרשמה{name && <> אצל <bdi>{name}</bdi></>}</h2>
-    {error && <p role="alert">{error}</p>}
+    {error && <p id="guest-checkout-error" role="alert">{error}</p>}
     {saved ? <>
       <h3 tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
       <p>תאריך ושעה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
@@ -168,7 +184,7 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
             <input type="checkbox" checked={services.includes(service.service_id)}
               disabled={services.length >= 20 && !services.includes(service.service_id)}
               onChange={event => {
-                setTime(''); setError(''); setSlotError(''); setSchedule(undefined);
+                setTime(''); setFieldError(undefined); setError(''); setSlotError(''); setSchedule(undefined);
                 setServices(list => event.target.checked ? [...list, service.service_id] : list.filter(id => id !== service.service_id));
               }}/>
             <bdi>{service.name}</bdi>
@@ -176,13 +192,13 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
         </fieldset>}
       <label htmlFor="guest-day">תאריך</label>
       <input id="guest-day" type="date" min={today} value={day}
-        onChange={event => { setTime(''); setError(''); setSlotError(''); setSchedule(undefined); setDay(event.target.value); }}/>
+        onChange={event => { setTime(''); setFieldError(undefined); setError(''); setSlotError(''); setSchedule(undefined); setDay(event.target.value); }}/>
       {slotError ? <><p role="alert">{slotError}</p><button type="button" onClick={() => setRefresh(x => x+1)}>טעינה מחדש</button></> :
         day && services.length > 0 && (!selectedSlots ? <p role="status">טוענים שעות פנויות…</p> :
         !selectedSlots.slots.length ? <p role="status">אין שעות פנויות בתאריך הזה. אפשר לבחור תאריך אחר.</p> :
         <div role="group" aria-label="שעות פנויות" className="guest-times">
           {selectedSlots.slots.map(slot => <button type="button" key={slot.start_datetime}
-            aria-pressed={time === slot.start_datetime} onClick={() => { setTime(slot.start_datetime); setError(''); }}>
+            aria-pressed={time === slot.start_datetime} onClick={() => { setTime(slot.start_datetime); setFieldError(undefined); setError(''); }}>
             <bdi>{slot.start_datetime.slice(11, 16)}</bdi>
           </button>)}
         </div>)}
@@ -192,10 +208,15 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
         <ul>{selectedSlots.items.map(item => <li key={item.service_id}>{item.service_name}</li>)}</ul>
         <p>{selectedSlots.total_duration_minutes} דקות · <bdi>{selectedSlots.total_price} ₪</bdi></p>
         <label htmlFor="guest-name">שם</label>
-        <input id="guest-name" name="guest_name" required maxLength={100} autoComplete="name"/>
+        <input id="guest-name" name="guest_name" ref={nameField} required maxLength={100} autoComplete="name"
+          value={guestName} aria-invalid={fieldError === 'name'}
+          aria-describedby={fieldError === 'name' ? 'guest-checkout-error' : undefined}
+          onChange={event => { setGuestName(event.target.value); if (fieldError === 'name') { setFieldError(undefined); setError(''); } }}/>
         <label htmlFor="guest-phone">טלפון</label>
-        <input id="guest-phone" name="guest_phone" required type="tel" dir="ltr" minLength={8} maxLength={24}
-          autoComplete="tel"/>
+        <input id="guest-phone" name="guest_phone" ref={phoneField} required type="tel" dir="ltr" minLength={8} maxLength={24}
+          autoComplete="tel" value={guestPhone} aria-invalid={fieldError === 'phone'}
+          aria-describedby={fieldError === 'phone' ? 'guest-checkout-error' : undefined}
+          onChange={event => { setGuestPhone(event.target.value); if (fieldError === 'phone') { setFieldError(undefined); setError(''); } }}/>
         <button>אישור וקביעת תור</button>
       </form>}
     </>}

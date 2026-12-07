@@ -143,7 +143,12 @@ def test_guest_write_validation_has_no_side_effects(two_businesses, guest_clock,
     before = get_customers(path)
     with browser() as client:
         payload = quote_payload(client)
-        assert client.post(ROOT + "/booking", json={**payload, **extra}, headers=headers).status_code == status
+        rejection = client.post(ROOT + "/booking", json={**payload, **extra}, headers=headers)
+        assert rejection.status_code == status
+        if "phone" in extra or "name" in extra:
+            field = next(iter(extra)).upper()
+            assert rejection.json() == {"error": {"code": "INVALID_GUEST_" + field}}
+            assert extra[field.lower()] not in rejection.text
     assert get_customers(path) == before
     assert not get_appointments(path)
 

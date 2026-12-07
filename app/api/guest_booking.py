@@ -146,7 +146,10 @@ def slots(request: Request, slug: str, handle: str):
 @router.post("/booking", status_code=201, openapi_extra=request_contract(Book))
 async def booking(request: Request, slug: str, handle: str):
     write_headers(request)
-    data = await read_customer_body(request, Book, unique_members=True)
+    data = await read_customer_body(
+        request, Book, unique_members=True,
+        field_error_codes={"name": "INVALID_GUEST_NAME", "phone": "INVALID_GUEST_PHONE"},
+    )
     return await run_in_threadpool(scoped, request, slug, handle, lambda service, check: service.book(data, check), mode="book")
 
 
