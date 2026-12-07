@@ -1,5 +1,6 @@
 """List bookable candidates from the existing staff-day free windows."""
 
+from contextlib import nullcontext
 from datetime import timedelta
 
 from app.db import repositories
@@ -14,10 +15,10 @@ MAX_SLOTS = 2880
 NOTICE_PRESENTATION_MARGIN = timedelta(minutes=1)
 
 
-def available_slots(customer, day, staff_id, service_ids):
+def available_slots(customer, day, staff_id, service_ids, *, in_snapshot=False):
     connection = customer.connection
     business_id = customer.business_id
-    with read_snapshot(connection):
+    with (nullcontext() if in_snapshot else read_snapshot(connection)):
         bounds = daily_slot_bounds(customer.appointments, business_id, day)
         try:
             items = customer.appointments.resolve_staff_services(

@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.api.auth import AUTH_EXCEPTION_HANDLERS, router as auth_router
 from app.api.auth_dependencies import authentication_lifespan
 from app.api.customer_booking import router as customer_router
+from app.api.guest_booking import router as guest_router
 from app.api.owner_appointments import router as owner_router
 from app.api.owner_setup import router as owner_setup_router
 from app.api.staff_calendar import router as staff_router
@@ -23,6 +24,7 @@ app.add_middleware(LoopbackSecurityMiddleware)
 app.include_router(auth_router)
 app.include_router(tenant_router)
 app.include_router(customer_router)
+app.include_router(guest_router)
 app.include_router(owner_router)
 app.include_router(owner_setup_router)
 app.include_router(staff_router)

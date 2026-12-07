@@ -80,3 +80,8 @@ fieldset { min-inline-size: 0; }
 .staff-appointments li > * { min-inline-size: 0; overflow-wrap: anywhere; }
 .staff-appointments small { justify-self: start; }
 @media (max-width: 370px) { .staff-appointments li { grid-template-columns: 1fr; } }
+
+.guest-option { display: flex; align-items: center; gap: .5rem; margin-block: .65rem; flex-wrap: wrap; }
+.guest-option input { inline-size: auto; }
+.guest-times { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
+.guest-times button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 2px; }
