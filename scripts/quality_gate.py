@@ -8,15 +8,15 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = ("browser_web_foundation", "test_chromium_through_supported_launcher")
-REQUIRED_BROWSER_MODULES = frozenset({LAUNCHER[0], "browser_owner_calendar"})
+LAUNCHER = ("tests/browser_web_foundation.py", "test_chromium_through_supported_launcher")
+REQUIRED_BROWSER_FILES = frozenset({LAUNCHER[0], "tests/browser_owner_calendar.py"})
 
 
 def validate_report(
     path: Path,
     required: tuple[str, str] | None = None,
     *,
-    required_modules: frozenset[str] = frozenset(),
+    required_files: frozenset[str] = frozenset(),
 ) -> int:
     """Validate actual JUnit test cases, not only pytest's success exit status."""
     cases = list(ElementTree.parse(path).iter("testcase"))
@@ -29,10 +29,12 @@ def validate_report(
     ]
     if bad:
         raise ValueError("Tests did not pass: " + ", ".join(bad))
-    ran = {(case.get("classname", "").split(".")[-1], case.get("name")) for case in cases}
-    missing_modules = required_modules - {module for module, _ in ran}
-    if missing_modules:
-        raise ValueError("No passing tests reported for browser suites: " + ", ".join(sorted(missing_modules)))
+    # pytest's xunit1 report gives each case its source file. The classname
+    # can end in a class name instead of the source module.
+    ran = {(case.get("file"), case.get("name")) for case in cases}
+    missing_files = required_files - {source for source, _ in ran}
+    if missing_files:
+        raise ValueError("No passing tests reported for browser suites: " + ", ".join(sorted(missing_files)))
     if required and required not in ran:
         raise ValueError("Required real loopback launcher test did not run")
     return len(cases)
@@ -47,16 +49,14 @@ def main() -> int:
 
     def pytest_suite(report: Path, *files: str) -> None:
         run(sys.executable, "-m", "pytest", "-q", "--strict-config", "--strict-markers",
-            f"--junitxml={report}", *files)
+            "-o", "junit_family=xunit1", f"--junitxml={report}", *files)
 
     try:
-        browser_files = sorted(path for path in (ROOT / "tests").glob("browser_*.py") if path.is_file())
-        browser_modules = frozenset(path.stem for path in browser_files)
-        missing_files = REQUIRED_BROWSER_MODULES - browser_modules
+        browser_files = frozenset(path.relative_to(ROOT).as_posix()
+                                  for path in (ROOT / "tests").glob("browser_*.py") if path.is_file())
+        missing_files = REQUIRED_BROWSER_FILES - browser_files
         if missing_files:
-            raise ValueError("Required browser test files missing: " + ", ".join(
-                f"tests/{module}.py" for module in sorted(missing_files)
-            ))
+            raise ValueError("Required browser test files missing: " + ", ".join(sorted(missing_files)))
         with TemporaryDirectory(prefix="barbershop-quality-") as directory:
             server_report, browser_report = (Path(directory) / f"{suite}.xml" for suite in ("server", "browser"))
             print("== Python: unit and integration tests ==", flush=True)
@@ -68,8 +68,8 @@ def main() -> int:
                 run("npm", "--prefix", "frontend", "run", task)
 
             print("== Chromium: browser and real loopback launcher tests ==", flush=True)
-            pytest_suite(browser_report, *(path.relative_to(ROOT).as_posix() for path in browser_files))
-            browser_count = validate_report(browser_report, required=LAUNCHER, required_modules=browser_modules)
+            pytest_suite(browser_report, *sorted(browser_files))
+            browser_count = validate_report(browser_report, required=LAUNCHER, required_files=browser_files)
             print(f"Quality gate passed: {server_count} Python and {browser_count} Chromium tests, "
                   "plus frontend tests, TypeScript and build; no pytest skips.", flush=True)
         return 0

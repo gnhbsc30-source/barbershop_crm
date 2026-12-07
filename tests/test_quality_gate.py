@@ -8,10 +8,10 @@ import pytest
 from scripts.quality_gate import LAUNCHER, validate_report
 
 
-def report(tmp_path, inner, *, module=LAUNCHER[0], name=LAUNCHER[1]):
+def report(tmp_path, inner, *, source=LAUNCHER[0], name=LAUNCHER[1]):
     path = tmp_path / "report.xml"
     path.write_text(
-        f'<testsuites><testsuite><testcase classname="{module}" name="{name}">'
+        f'<testsuites><testsuite><testcase file="{source}" name="{name}">'
         f'{inner}</testcase></testsuite></testsuites>', encoding="utf-8")
     return path
 
@@ -57,10 +57,30 @@ def test_quality_gate_cli_rejects_missing_browser_file(tmp_path, missing_module)
 @pytest.mark.parametrize("new_suite", ["browser_owner_calendar", "browser_another_flow"])
 def test_quality_gate_requires_cases_from_each_browser_file(tmp_path, new_suite):
     path = report(tmp_path, "")
-    modules = frozenset({LAUNCHER[0], new_suite})
-    with pytest.raises(ValueError, match=f"No passing tests reported for browser suites: {new_suite}"):
-        validate_report(path, required=LAUNCHER, required_modules=modules)
+    source = f"tests/{new_suite}.py"
+    files = frozenset({LAUNCHER[0], source})
+    with pytest.raises(ValueError, match=f"No passing tests reported for browser suites: {source}"):
+        validate_report(path, required=LAUNCHER, required_files=files)
     path.write_text(path.read_text(encoding="utf-8").replace(
-        "</testsuite>", f'<testcase classname="tests.{new_suite}" name="test_flow"/></testsuite>'
+        "</testsuite>", f'<testcase file="{source}" name="test_flow"/></testsuite>'
     ), encoding="utf-8")
-    assert validate_report(path, required=LAUNCHER, required_modules=modules) == 2
+    assert validate_report(path, required=LAUNCHER, required_files=files) == 2
+
+
+def test_quality_gate_accepts_class_based_tests_in_real_pytest_report(tmp_path):
+    source = "tests/browser_owner_calendar.py"
+    test_file = tmp_path / source
+    test_file.parent.mkdir()
+    test_file.write_text("class TestCalendar:\n    def test_flow(self):\n        assert True\n", encoding="utf-8")
+    path = tmp_path / "report.xml"
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-o", "junit_family=xunit1",
+                    f"--junitxml={path}", source], cwd=tmp_path, check=True, timeout=15)
+    assert validate_report(path, required_files=frozenset({source})) == 1
+
+
+def test_quality_gate_does_not_count_classname_without_source_file(tmp_path):
+    path = tmp_path / "report.xml"
+    path.write_text('<testsuite><testcase classname="tests.browser_owner_calendar.TestCalendar" '
+                    'name="test_flow"/></testsuite>', encoding="utf-8")
+    with pytest.raises(ValueError, match="No passing tests reported for browser suites"):
+        validate_report(path, required_files=frozenset({"tests/browser_owner_calendar.py"}))
