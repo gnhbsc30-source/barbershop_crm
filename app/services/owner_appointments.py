@@ -65,6 +65,12 @@ class OwnerAppointments:
         return {"customers": rows[:limit],
                 "next_after_id": rows[limit - 1]["customer_id"] if len(rows) > limit else None}
 
+    def personal_booking_links(self):
+        rows = repositories.list_bookable_staff_identities(self.connection, self.business_id, limit=201)
+        if len(rows) > 200:
+            raise OwnerAppointmentError("BOOKING_OPTIONS_LIMIT_EXCEEDED")
+        return {"staff": [{"staff_id": row["id"], "staff_name": row["name"]} for row in rows]}
+
     def booking_options(self, service_ids):
         with read_snapshot(self.connection):
             services, staff = repositories.list_owner_booking_catalog(self.connection, self.business_id, 201)

@@ -422,13 +422,14 @@ def test_only_approved_routes_and_no_cors(client):
                                           "/api/v1/customer/appointments/{appointment_id}/reschedule-slots",
                                           "/api/v1/owner/customers", "/api/v1/owner/booking-options",
                                           "/api/v1/owner/appointment-quotes", "/api/v1/owner/appointment-attempts/resolve",
-                                          "/api/v1/owner/setup", "/api/v1/owner/setup/publish",
+                                          "/api/v1/owner/setup", "/api/v1/owner/setup/publish", "/api/v1/owner/booking-links",
                                           "/api/v1/staff/appointments",
                                           "/api/v1/public/businesses/{slug}", "/api/v1/public/businesses/{slug}/barbers/{handle}",
                                           f"{AUTH}/tenant-context/{{slug}}", "/api/v1/customer/available-slots"}
     assert set(app.openapi()["paths"]["/api/v1/owner/setup"]) == {"get", "patch"}
     assert set(app.openapi()["paths"]["/api/v1/owner/setup/publish"]) == {"post"}
     assert set(app.openapi()["paths"]["/api/v1/staff/appointments"]) == {"get"}
+    assert set(app.openapi()["paths"]["/api/v1/owner/booking-links"]) == {"get"}
     response = client.options(f"{AUTH}/dev-session", headers={"Origin": "http://attacker.test", "Access-Control-Request-Method": "POST"})
     assert response.status_code == 403
     assert "access-control-allow-origin" not in response.headers

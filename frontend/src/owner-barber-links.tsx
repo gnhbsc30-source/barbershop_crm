@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import type {Staff} from './owner-api';
 import {personalBookingPage} from './booking-link';
+import {OwnerError, useOwnerRead} from './owner-common';
 
 function ShareLink({base, member}: {base: string; member: Staff}) {
   const url = new URL(base + '/' + personalBookingPage(member.staff_id), window.location.origin).href;
@@ -24,11 +25,21 @@ function ShareLink({base, member}: {base: string; member: Staff}) {
   </li>;
 }
 
-export function OwnerBarberLinks({base, staff}: {base: string; staff: Staff[]}) {
-  if (!staff.length) return null;
-  return <details className="booking-summary">
+function ShareableLinks({base, slug, onSessionLost}: {base: string; slug: string; onSessionLost: () => void}) {
+  const links = useOwnerRead<{staff: Staff[]}>(slug, '/booking-links', onSessionLost);
+  if (links.error !== undefined) {
+    return <OwnerError message="לא ניתן לטעון את קישורי ההזמנה." retry={links.reload}/>;
+  }
+  if (!links.data) return <p role="status">טוענים קישורי הזמנה…</p>;
+  if (!links.data.staff.length) return <p>אין כרגע ספרים פעילים עם שירות שאפשר להזמין.</p>;
+  return <ul>{links.data.staff.map(member => <ShareLink key={member.staff_id} base={base} member={member}/>)}</ul>;
+}
+
+export function OwnerBarberLinks(props: {base: string; slug: string; onSessionLost: () => void}) {
+  const [open, setOpen] = useState(false);
+  return <details className="booking-summary" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>קישורי הזמנה אישיים</summary>
-    <p>הקישור בוחר את הספר מראש. הוא זמין רק לספר פעיל שמציע שירות פעיל.</p>
-    <ul>{staff.map(member => <ShareLink key={member.staff_id} base={base} member={member}/>)}</ul>
+    <p>הקישור בוחר את הספר מראש. ברשימה מופיעים רק ספרים פעילים שמציעים שירות פעיל.</p>
+    {open && <ShareableLinks {...props}/>}
   </details>;
 }

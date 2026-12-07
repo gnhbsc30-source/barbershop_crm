@@ -47,7 +47,7 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
       <button type="button" onClick={() => change({date: today, range: 1})}>היום</button>
       <button type="button" disabled={!validDay(next) || !validDay(shiftDay(next, range))} onClick={() => change({date: next})}>הבא</button>
     </div>
-    {options.data && <OwnerBarberLinks base={base} staff={options.data.staff}/>}
+    <OwnerBarberLinks base={base} slug={slug} onSessionLost={onSessionLost}/>
     {options.error !== undefined && <OwnerError message="לא ניתן לטעון את רשימת אנשי הצוות. אפשר להציג את היומן ללא סינון." retry={options.reload}/>}
     {validDay(next) ?
       <CalendarResults key={[date, next, staff].join('|')} slug={slug} base={base} navigate={navigate} date={date}

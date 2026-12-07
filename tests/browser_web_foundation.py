@@ -846,6 +846,7 @@ def test_personal_barber_link_filters_services_and_books_only_selected_barber(tw
     href = "/b/first/book/barber/2"
     with browser() as client, sync_playwright() as playwright:
         execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=2 AND service_id=2")
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=1")
         execute(path, "UPDATE staff_services SET price=92,duration_minutes=40 WHERE staff_id=2 AND service_id=1")
         app.state.auth_sessions = InMemorySessionStore(lambda: start)
         chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
@@ -873,7 +874,10 @@ def test_personal_barber_link_filters_services_and_books_only_selected_barber(tw
             owner_page.get_by_label("קוד גישה").fill(codes["OWNER"])
             owner_page.get_by_role("button", name="כניסה", exact=True).click()
             owner_page.get_by_text("קישורי הזמנה אישיים", exact=True).click()
-            expect(owner_page.get_by_label("קישור של Synthetic Barber B")).to_have_value(DEVELOPMENT_ORIGIN + href)
+            expect(owner_page.get_by_role("textbox", name="קישור של Synthetic Barber B", exact=True)).to_have_value(
+                DEVELOPMENT_ORIGIN + href)
+            expect(owner_page.get_by_role("button", name="העתקת קישור של Synthetic Barber A", exact=True)).to_have_count(0)
+            expect(owner_page.get_by_role("textbox", name="קישור של Synthetic Barber A", exact=True)).to_have_count(0)
             page = context.new_page()
             page.clock.install(time=start)
             page.goto(DEVELOPMENT_ORIGIN + href)

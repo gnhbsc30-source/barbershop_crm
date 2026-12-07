@@ -150,3 +150,30 @@ def test_personal_catalog_filters_services_without_changing_booking_auth(two_bus
         assert client.get(route + "?staff_id=99", headers=hdr).status_code == 404
         execute(path, "UPDATE services SET is_active=0 WHERE id=1")
         assert client.get(route + "?staff_id=1", headers=hdr).status_code == 404
+
+
+def test_owner_lists_only_shareable_links_without_changing_regular_staff_choices(two_businesses):
+    path, codes = two_businesses
+    with browser() as client:
+        links = "/api/v1/owner/booking-links"
+        public = "/api/v1/public/businesses/first/barbers/"
+        assert client.get(links).status_code == 401
+        assert login(client, codes["CUSTOMER"]).status_code == 200
+        assert client.get(links).status_code == 403
+        assert login(client, codes["OWNER"]).status_code == 200
+        assert client.get(links, headers={"X-Barbershop-Slug": "other"}).status_code == 404
+
+        execute(path, "UPDATE staff_services SET is_active=0 WHERE staff_id=1")
+        result = client.get(links, headers={"X-Barbershop-Slug": "first"})
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json() == {"staff": [client.get(public + "2").json()]}
+        assert result.json()["staff"] == [{"staff_id": 2, "staff_name": "Synthetic Barber B"}]
+        assert client.get(public + "1").status_code == 404
+        assert {row["staff_id"] for row in client.get("/api/v1/owner/booking-options").json()["staff"]} == {1, 2}
+
+        execute(path, "UPDATE staff SET is_active=0 WHERE id=2")
+        assert client.get(links).json() == {"staff": []}
+        assert client.get(public + "2").status_code == 404
+        execute(path, "UPDATE staff_services SET is_active=1 WHERE staff_id=1")
+        assert client.get(links).json() == {"staff": [client.get(public + "1").json()]}

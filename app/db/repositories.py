@@ -11,25 +11,34 @@ def list_active_services(connection: Connection, business_id: int) -> list[dict[
     return [dict(row) for row in rows]
 
 
-def get_bookable_staff_identity(
-    connection: Connection, business_id: int, staff_id: int,
-) -> dict[str, Any] | None:
-    """Public projection only; never join employee accounts or appointments."""
-    row = connection.execute(
+def list_bookable_staff_identities(
+    connection: Connection, business_id: int, *, limit: int, staff_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Single eligibility rule for public resolution and owner sharing."""
+    rows = connection.execute(
         """
         SELECT s.id, s.name
         FROM staff AS s
-        WHERE s.business_id = ? AND s.id = ? AND s.is_active = 1
+        WHERE s.business_id = ? AND s.is_active = 1 AND (? IS NULL OR s.id = ?)
           AND EXISTS (
               SELECT 1 FROM staff_services AS ss
               JOIN services AS service ON service.business_id = ss.business_id AND service.id = ss.service_id
               WHERE ss.business_id = s.business_id AND ss.staff_id = s.id
                 AND ss.is_active = 1 AND service.is_active = 1
           )
+        ORDER BY s.id LIMIT ?
         """,
-        (business_id, staff_id),
-    ).fetchone()
-    return dict(row) if row else None
+        (business_id, staff_id, staff_id, limit),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_bookable_staff_identity(
+    connection: Connection, business_id: int, staff_id: int,
+) -> dict[str, Any] | None:
+    """Public projection only; never join employee accounts or appointments."""
+    rows = list_bookable_staff_identities(connection, business_id, staff_id=staff_id, limit=1)
+    return rows[0] if rows else None
 
 
 def list_staff_booking_services(
