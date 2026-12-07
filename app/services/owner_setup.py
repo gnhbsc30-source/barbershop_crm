@@ -9,7 +9,9 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.db import database, owner_setup as store, repositories
+from app.services import customer_cancellation
 from app.services.appointments import AppointmentService
+from app.services.booking_confirmation import effective_service_terms, format_cents, real_to_cents
 from app.services.availability import AvailabilityEngine
 from app.services.available_slots import daily_slot_bounds, slots_for_booked_duration
 
@@ -142,17 +144,41 @@ class OwnerSetup:
         self.closed_business = closed_business_id
         self.appointments = AppointmentService(connection)
 
+    def _effective_overrides(self, config):
+        staff = {row["key"] for row in config["staff"] if row["active"]}
+        services = {row["key"]: row for row in config["services"] if row["active"]}
+        values = []
+        for override in store.overrides(self.db, self.business):
+            staff_key = str(override["staff_id"])
+            service_key = str(override["service_id"])
+            service = services.get(service_key)
+            if staff_key not in staff or service is None or staff_key not in service["staff"]:
+                continue
+            duration, price = effective_service_terms(
+                service["duration"], service["cents"] / 100, override["duration_minutes"], override["price"],
+            )
+            values.append({"staff_key": staff_key, "service_key": service_key,
+                           "duration_minutes": duration, "price": format_cents(real_to_cents(price))})
+        return values
+
     def _view(self):
         row = store.read_setup(self.db, self.business)
-        policy = repositories.get_business_settings(self.db, self.business) or {}
+        settings = repositories.get_business_settings(self.db, self.business) or {}
+        cancellation = customer_cancellation.cancellation_policy(self.db, self.business)
+        config = json.loads(row["draft"]) if row else store.configuration(self.db, self.business)
         return {
             "revision": row["revision"] if row else 0,
-            "configuration": json.loads(row["draft"]) if row else store.configuration(self.db, self.business),
+            "configuration": config,
+            "effective_overrides": self._effective_overrides(config),
             "open": customer_booking_open(self.db, self.business, self.closed_business),
-            "policy": {key: policy.get(key, default) for key, default in {
-                "booking_window_months": 3, "cancellation_cutoff_hours": 4,
-                "allow_customer_cancel": 1, "allow_customer_reschedule": 1,
-            }.items()},
+            "policy": {
+                "booking_window_months": settings.get("booking_window_months", 3),
+                "cancellation_cutoff_hours": cancellation.hours,
+                "allow_customer_cancel": cancellation.enabled,
+                # Rescheduling uses the same cutoff but not the cancellation flag
+                # or the legacy allow_customer_reschedule setting.
+                "rescheduling_cutoff_hours": cancellation.hours,
+            },
         }
 
     def view(self):

@@ -16,7 +16,7 @@ from app.db.repositories import (
     get_staff_service,
 )
 from app.services.availability import AvailabilityEngine
-from app.services.booking_confirmation import BookingConfirmation, BookingConfigurationError, format_cents
+from app.services.booking_confirmation import BookingConfirmation, BookingConfigurationError, effective_service_terms, format_cents
 
 
 class AppointmentBookingError(ValueError):
@@ -443,23 +443,12 @@ class AppointmentService:
                 raise AppointmentBookingError("SERVICE_NOT_SUPPORTED")
 
             service = services_by_id[service_id]
-            duration = staff_service["duration_minutes"]
-            price = staff_service["price"]
-            if price is None:
-                price = service["default_price"]
-            if type(price) not in (int, float):
-                raise BookingConfigurationError()
+            duration, price = effective_service_terms(
+                service["default_duration_minutes"], service["default_price"],
+                staff_service["duration_minutes"], staff_service["price"],
+            )
             resolved_items.append(
-                ResolvedAppointmentItem(
-                    service_id=service_id,
-                    service_name=service["name"],
-                    duration_minutes=(
-                        duration
-                        if duration is not None
-                        else service["default_duration_minutes"]
-                    ),
-                    price=float(price),
-                )
+                ResolvedAppointmentItem(service_id, service["name"], duration, price)
             )
 
         return resolved_items

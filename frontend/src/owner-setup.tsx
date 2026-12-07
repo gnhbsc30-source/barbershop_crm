@@ -9,7 +9,9 @@ type Service = {key: string; name: string; active: boolean; duration: number; ce
 type Block = {staff: string | null; reason: string; start: string; end: string};
 type Configuration = {name: string; phone: string; hours: Span[]; staff: Staff[]; services: Service[]; blocks: Block[]};
 type Setup = {revision: number; configuration: Configuration; open: boolean;
-  policy: {booking_window_months: number; cancellation_cutoff_hours: number; allow_customer_cancel: number; allow_customer_reschedule: number}};
+  effective_overrides: {staff_key: string; service_key: string; duration_minutes: number; price: string}[];
+  policy: {booking_window_months: number; cancellation_cutoff_hours: number; allow_customer_cancel: boolean; rescheduling_cutoff_hours: number}};
+const cutoff = (hours: number) => hours ? 'לפחות ' + hours + ' שעות לפני התור' : 'לפני תחילת התור';
 const days = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 const newKey = () => 'new-' + window.crypto.randomUUID().replaceAll('-', '');
 const update = <T,>(rows: T[], index: number, value: T) => rows.map((row, i) => i === index ? value : row);
@@ -137,15 +139,21 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
               const edit = (next: Service) => change({...value,services:update(value.services,i,next)});
               return <fieldset key={row.key}><legend>שירות {i+1}</legend>
                 <label>שם השירות <input required value={row.name} maxLength={120} onChange={e => edit({...row,name:e.target.value})}/></label>
-                <label>משך בדקות <input required type="number" min="1" max="720" value={Number.isNaN(row.duration) ? '' : row.duration}
+                <label>משך בדקות (ברירת מחדל) <input required type="number" min="1" max="720" value={Number.isNaN(row.duration) ? '' : row.duration}
                   onChange={e => edit({...row,duration:e.currentTarget.valueAsNumber})}/></label>
-                <label>מחיר בשקלים <input required type="number" min="0" max="100000" step="0.01" value={Number.isNaN(row.cents) ? '' : row.cents/100}
+                <label>מחיר בשקלים (ברירת מחדל) <input required type="number" min="0" max="100000" step="0.01" value={Number.isNaN(row.cents) ? '' : row.cents/100}
                   onChange={e => edit({...row,cents:Math.round(e.currentTarget.valueAsNumber*100)})}/></label>
                 <label><input type="checkbox" checked={row.active} onChange={e => edit({...row,active:e.target.checked})}/> שירות פעיל</label>
                 <fieldset><legend>ספרים שנותנים את השירות</legend>{value.staff.map((member,index) =>
                   <label key={member.key}><input type="checkbox" checked={row.staff.includes(member.key)} onChange={e => edit({...row,
                     staff:e.target.checked ? [...row.staff,member.key] : row.staff.filter(id => id !== member.key)})}/>{member.name || 'ספר '+(index+1)}</label>)}
                 </fieldset>
+                {!dirty && setup.effective_overrides.some(terms => terms.service_key === row.key) &&
+                  <section aria-label="מחיר ומשך לפי ספר">
+                    <p>לחלק מהספרים יש מחיר או משך שונים מברירת המחדל. אלה התנאים שיוצגו ללקוח:</p>
+                    <ul>{setup.effective_overrides.filter(terms => terms.service_key === row.key).map(terms =>
+                      <li key={terms.staff_key}>{value.staff.find(member => member.key === terms.staff_key)?.name}: <bdi>{terms.price} ₪</bdi>, {terms.duration_minutes} דקות</li>)}</ul>
+                  </section>}
                 {row.key.startsWith('new-') && <button type="button" onClick={() => change({...value,services:value.services.filter(item => item.key !== row.key)})}>הסרת שירות חדש</button>}
               </fieldset>;
             })}
@@ -170,8 +178,7 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
               blocks:[...value.blocks,{staff:null,start:'',end:'',reason:''}]})}>הוספת חסימה</button>
           </fieldset>
           <p>מדיניות קיימת: הזמנה עד {setup.policy.booking_window_months} חודשים מראש, {setup.policy.allow_customer_cancel ?
-            'ביטול עצמי עד '+setup.policy.cancellation_cutoff_hours+' שעות לפני התור' : 'ללא ביטול עצמי'}, {setup.policy.allow_customer_reschedule ?
-            'אפשר להזיז לפי המדיניות' : 'ללא הזזה עצמית'}.</p>
+            'ביטול עצמי '+cutoff(setup.policy.cancellation_cutoff_hours) : 'ללא ביטול עצמי'}, הזזה עצמית של תור קיים {cutoff(setup.policy.rescheduling_cutoff_hours)}.</p>
           <button type="submit">שמירת טיוטה</button>
         </fieldset>
       </form>

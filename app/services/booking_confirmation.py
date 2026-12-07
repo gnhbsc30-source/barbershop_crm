@@ -13,6 +13,14 @@ class BookingConfigurationError(ValueError):
         super().__init__(self.code)
 
 
+def effective_service_terms(default_duration, default_price, staff_duration=None, staff_price=None):
+    """Resolve the canonical staff override independently for duration and price."""
+    price = default_price if staff_price is None else staff_price
+    if type(price) not in (int, float):
+        raise BookingConfigurationError()
+    return (default_duration if staff_duration is None else staff_duration, float(price))
+
+
 def format_cents(cents: int) -> str:
     if type(cents) is not int or cents < 0:
         raise BookingConfigurationError()

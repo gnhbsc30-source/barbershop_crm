@@ -34,9 +34,17 @@ def save(connection, business_id, revision, draft, snapshot, *, first_opening):
     connection.execute("""
         INSERT INTO owner_setup (business_id, revision, draft, published_snapshot, first_opening) VALUES (?,?,?,?,?)
         ON CONFLICT(business_id) DO UPDATE SET revision=excluded.revision,
-            draft=excluded.draft, published_snapshot=excluded.published_snapshot
+            draft=excluded.draft, published_snapshot=excluded.published_snapshot,
+            first_opening=max(owner_setup.first_opening, excluded.first_opening)
     """, (business_id, revision, json.dumps(draft, ensure_ascii=False),
           json.dumps(snapshot, ensure_ascii=False) if snapshot is not None else None, first_opening))
+
+
+def overrides(connection, business_id):
+    # Rows with preserved staff-specific terms may be reinstated by a draft assignment.
+    return _rows(connection, """SELECT service_id, staff_id, duration_minutes, price
+        FROM staff_services WHERE business_id=? AND (duration_minutes IS NOT NULL OR price IS NOT NULL)
+        ORDER BY service_id,staff_id""", business_id)
 
 
 def profile(connection, business_id):

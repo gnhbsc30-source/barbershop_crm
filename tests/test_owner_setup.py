@@ -133,3 +133,50 @@ def test_schedule_conflict_keeps_old_appointment_and_catalog(client, http_data, 
         assert tuple(conn.execute("SELECT start_datetime,status FROM appointments").fetchone()) == ("2027-01-04T10:00:00","BOOKED")
         assert conn.execute("SELECT price FROM appointment_items").fetchone()[0] == 80
         assert conn.execute("SELECT default_price FROM services WHERE id=1").fetchone()[0] == 80
+
+
+def test_setup_policy_and_overrides_match_customer_terms(client, http_data, monkeypatch):
+    from datetime import datetime, timedelta
+    from app.services import customer_cancellation
+    from test_customer_booking_api import preview
+
+    now = datetime(2027, 1, 3, 12)
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda _: True)
+    monkeypatch.setattr(customer_cancellation, "cancellation_now", lambda: now)
+    from app.services import appointments, availability
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.replace(tzinfo=tz)
+    monkeypatch.setattr(appointments, "datetime", Fixed)
+    monkeypatch.setattr(availability, "datetime", Fixed)
+
+    execute(http_data[0], "UPDATE business_settings SET allow_customer_reschedule=0,allow_customer_cancel=0,cancellation_cutoff_hours=5")
+    execute(http_data[0], "UPDATE staff_services SET price=55.5 WHERE staff_id=1 AND service_id=1")
+    execute(http_data[0], "UPDATE staff_services SET duration_minutes=60 WHERE staff_id=2 AND service_id=1")
+    occupy(http_data)
+
+    h = sign_in(client, http_data[2]["OWNER"])
+    config = make_ready(client, h)
+    config["services"][0].update(cents=9250, duration=25)
+    saved = client.patch(OWNER, headers=h, json={"revision":0,"configuration":config})
+    assert saved.status_code == 200, saved.text
+    view = saved.json()
+    assert view["policy"] == {"booking_window_months":3,"cancellation_cutoff_hours":5,
+                              "rescheduling_cutoff_hours":5,"allow_customer_cancel":False}
+    assert view["effective_overrides"] == [
+        {"service_key":"1","staff_key":"1","duration_minutes":25,"price":"55.50"},
+        {"service_key":"1","staff_key":"2","duration_minutes":60,"price":"92.50"},
+    ]
+    opened = client.post(OWNER+"/publish",headers=h,json={"revision":1,"confirm":True})
+    assert opened.status_code == 200, opened.text
+    h = sign_in(client, http_data[2]["CUSTOMER"])
+    history = client.get(CUSTOMER+"/appointments",headers=h).json()["appointments"]
+    assert history[0]["rescheduling"]["state"] == "available"
+    assert history[0]["cancellation"]["state"] == "contact"
+    assert history[0]["total_price"] == "80.00"
+    for staff_id, expected in [(1, ("55.50",25)), (2,("92.50",60))]:
+        request = search_body(start_datetime=(now+timedelta(days=1)).isoformat(),
+                              staff_selection={"type":"SPECIFIC","staff_id":staff_id})
+        quote = preview(client,h,request)["requested_availability"]["quote"]
+        assert (quote["total_price"],quote["total_duration_minutes"]) == expected

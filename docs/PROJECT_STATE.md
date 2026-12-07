@@ -17,7 +17,7 @@
 
 ### OWNER setup and first-booking checkpoint
 
-- Owner-only setup for an already provisioned local tenant. The draft covers business display name and phone, team, services and assignments, weekly hours, breaks, and one-time business/staff blocks. The current booking window and cancellation/reschedule policy are preserved; the existing cancellation settings control remains the place to change the cutoff.
+- Owner-only setup for an already provisioned local tenant. The draft covers business display name and phone, team, services and assignments, weekly hours, breaks, and one-time business/staff blocks. The current booking window and cancellation/reschedule policy are preserved; the existing cancellation settings control remains the place to change the cutoff. The setup view shows the effective rescheduling cutoff and previews preserved staff-specific terms alongside the draft defaults.
 - A server revision protects saved drafts. Publication is explicit, validates a usable slot through the existing engine, checks for newly out-of-hours booked appointments, and applies all changes as one transaction without rewriting booked items. Keep the draft for correction if validation fails.
 - Opt in a dedicated synthetic first-opening slug through `BARBERSHOP_DEV_SETUP_SLUG`; other tenants retain prior booking behavior. Prior to first opening, all new CUSTOMER booking entry points share the server restriction; history and operations on existing appointments do not lose access. The saved draft persists first-opening state across restarts. No registration, login provisioning for staff, visual redesign or deployment.
 

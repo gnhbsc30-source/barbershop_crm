@@ -1,7 +1,8 @@
 """Owner setup persistence and first booking through the supported local launcher."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
+import json
 import os
 import socket
 import subprocess
@@ -15,6 +16,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from app.core.local_security import DEVELOPMENT_ORIGIN
+from app.db import database, repositories
 from test_tenant_context import http_data, two_businesses
 
 
@@ -28,6 +30,15 @@ def test_setup_draft_and_first_booking_survive_real_restarts(two_businesses):
         except OSError:
             pytest.skip("Port 8000 is occupied or loopback binding is unavailable")
     path, codes = two_businesses
+    # Seed one existing staff-specific price into this test's synthetic fixture
+    # (not through owner setup), retaining real startup validation on every run.
+    with closing(database.open_development_database(path)) as connection:
+        with database.transaction(connection):
+            connection.execute("UPDATE staff_services SET price=55.5 WHERE staff_id=1 AND service_id=1")
+        manifest_path = path.parent / "fixture-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["fixture"] = repositories.get_development_fixture_snapshot(connection, 1)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     this_day = datetime.now(ZoneInfo("Asia/Jerusalem")).date() + timedelta(days=1)
     while this_day.weekday() in (4, 5):
         this_day += timedelta(days=1)
@@ -71,10 +82,17 @@ def test_setup_draft_and_first_booking_survive_real_restarts(two_businesses):
             page.get_by_role("button", name="כניסה", exact=True).click()
 
         try:
+            # A legacy draft exists before the operator chooses first opening.
+            with launcher(fresh=False):
+                sign_in(owner, "OWNER", "owner/setup")
+                owner.get_by_label("שם המספרה", exact=True).fill("טיוטת דמו ראשונה")
+                owner.get_by_role("button", name="שמירת טיוטה").click()
+                expect(owner.get_by_role("status")).to_contain_text("הטיוטה נשמרה")
             with launcher(fresh=True):
                 sign_in(customer,"CUSTOMER","book")
                 expect(customer.get_by_role("alert")).to_contain_text("עדיין לא פתחה")
                 sign_in(owner,"OWNER","owner/setup")
+                expect(owner.get_by_label("שם המספרה", exact=True)).to_have_value("טיוטת דמו ראשונה")
                 owner.get_by_label("שם המספרה", exact=True).fill("מספרת ההקמה")
                 owner.get_by_label("טלפון המספרה", exact=True).fill("050-555-0199")
                 first_service = owner.get_by_role("group",name="שירות 1",exact=True)
@@ -99,6 +117,12 @@ def test_setup_draft_and_first_booking_survive_real_restarts(two_businesses):
                 sign_in(owner,"OWNER","owner/setup")
                 expect(owner.get_by_label("שם המספרה", exact=True)).to_have_value("מספרת ההקמה")
                 expect(first_service.get_by_label("מחיר בשקלים")).to_have_value("91.5")
+                effective = first_service.get_by_role("region",name="מחיר ומשך לפי ספר")
+                expect(effective).to_contain_text("Synthetic Barber A")
+                expect(effective).to_contain_text("55.50 ₪")
+                expect(effective).to_contain_text("25 דקות")
+                expect(owner.get_by_text("הזזה עצמית של תור קיים", exact=False)).to_contain_text("לפחות 4 שעות")
+                assert owner.evaluate("document.documentElement.scrollWidth === innerWidth")
                 expect(pause.get_by_label("עד שעה")).to_have_value("10:00")
                 owner.get_by_label("אני מאשר להפעיל את ההגדרות להזמנות").check()
                 owner.get_by_role("button",name="פתיחת הזמנות",exact=True).click()
@@ -113,14 +137,14 @@ def test_setup_draft_and_first_booking_survive_real_restarts(two_businesses):
                 expect(customer.get_by_role("radio",name="09:00",exact=True)).to_have_count(0)
                 customer.get_by_role("radio",name="10:00",exact=True).check()
                 customer.get_by_role("button",name="לבדיקת מחיר ופרטי תור").click()
-                expect(customer.get_by_text("91.50 ₪",exact=True).last).to_be_visible()
+                expect(customer.get_by_text("55.50 ₪",exact=True).last).to_be_visible()
                 expect(customer.get_by_role("region",name="בדיקת פרטי התור").get_by_role("listitem")).to_contain_text("25 דקות")
                 customer.get_by_role("button",name="אישור וקביעת תור").click()
                 expect(customer.get_by_role("heading",name="התור נקבע")).to_be_focused()
             with launcher(fresh=False):
                 sign_in(customer,"CUSTOMER","appointments")
                 expect(customer.get_by_role("heading",name="תור: נקבע")).to_have_count(1)
-                expect(customer.get_by_text("91.50 ₪",exact=True).last).to_be_visible()
+                expect(customer.get_by_text("55.50 ₪",exact=True).last).to_be_visible()
                 sign_in(owner,"OWNER","owner/calendar?date="+this_day.isoformat())
                 expect(owner.get_by_text("Synthetic Customer",exact=True).first).to_be_visible()
                 expect(owner.get_by_role("heading",name="מספרת ההקמה",exact=True)).to_be_visible()
