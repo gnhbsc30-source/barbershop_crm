@@ -9,13 +9,33 @@ and start `python -m app.dev_server` with `TZ=Asia/Jerusalem` and a server-side
 existing API usable without public business URLs. Access-code login is for the
 local development fixture only.
 
-Run `npm --prefix frontend run check`, `npm --prefix frontend test`, and the
-Python regression suite with `python -m pytest -q`. The optional Chromium
-check requires a local Playwright and Chromium installation and a built
-frontend. Run it explicitly with
-`python -m pytest -q tests/browser_web_foundation.py tests/browser_owner_calendar.py`. The deterministic checks route the canonical development origin to FastAPI's
-test transport and isolated synthetic data. The launcher smoke test uses the
-real loopback port and skips when port 8000 is unavailable.
+## Full regression gate
+
+From the repository root, with Python 3.12, Node 24 and a free loopback port
+`127.0.0.1:8000`:
+
+```sh
+python -m pip install -r requirements-test.txt
+npm ci --prefix frontend
+python -m playwright install --only-shell chromium
+python scripts/quality_gate.py
+```
+
+On a Linux runner without browser system libraries, add `--with-deps` to
+the browser installation. The full gate runs Python, TypeScript, frontend
+unit tests, the build and every `tests/browser_*.py` file. It uses the
+business timezone, requires the web foundation and owner calendar browser
+suites, and requires passing cases from every discovered browser file.
+It rejects skipped/empty pytest reports, including an unavailable real
+launcher. Plain `python -m pytest -q` remains a quick
+server-only run. Browser tests use isolated synthetic data, some with real
+FastAPI through Playwright interception and the launcher smoke on port 8000.
+
+GitHub Actions: workflow **Quality gate**, job **Full regression suite**
+(pull requests and pushes to `main`, no deploy and no secrets). Once the job
+has run successfully on GitHub, making it mandatory is a separate repository
+ruleset/branch-protection step: require **Full regression suite** for `main`
+with GitHub Actions as the source. The workflow alone does not block merges.
 
 The OWNER calendar is at `/b/demo/owner/calendar`. Use the synthetic OWNER
 access code for the demo, not real customer or staff information.
