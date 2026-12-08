@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {api, ApiError} from './api';
+import type {Session} from './api';
 import {businessDay} from './owner-date';
 import {encodeJson} from './transport';
 import {GuestClaim} from './guest-claim';
@@ -35,7 +36,10 @@ function friendly(failure: unknown) {
   return 'לא ניתן להשלים את הפעולה כרגע.';
 }
 
-export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle: string; name?: string; onExit: () => void}) {
+export function GuestBooking({slug, handle, name, onExit, activeSession, onSessionChanged}: {
+  slug: string; handle: string; name?: string; onExit: () => void;
+  activeSession: Session | null | undefined; onSessionChanged: () => void;
+}) {
   const path = '/public/businesses/' + encodeURIComponent(slug) + '/barbers/' + handle + '/guest';
   const [catalog, setCatalog] = useState<Catalog>();
   const [catalogRetry, setCatalogRetry] = useState(0);
@@ -173,7 +177,8 @@ export function GuestBooking({slug, handle, name, onExit}: {slug: string; handle
       <h3 tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
       <p>תאריך ושעה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
       {invitation ? <GuestClaim path={path} invitation={invitation}
-        historyUrl={'/b/' + encodeURIComponent(slug) + '/appointments'} onExit={onExit}/> : <>
+        historyUrl={'/b/' + encodeURIComponent(slug) + '/appointments'} onExit={onExit}
+        activeSession={activeSession} onSessionChanged={onSessionChanged}/> : <>
         <p>ההרשמה אינה חובה. חשבון יאפשר לנהל תורים עתידיים.</p>
         <button type="button" onClick={onExit}>חזרה לקישור הספר</button>
       </>}

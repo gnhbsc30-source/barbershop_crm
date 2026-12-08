@@ -306,7 +306,13 @@ function App() {
       : logoutPending ? <p role="status">האזור האישי מוסתר עד שהיציאה תושלם.</p>
       : barberHandle && ((guestOpen === barberKey && (!session || (session.principal.role === 'CUSTOMER' && matched !== 'mismatch'))) ||
         (!session && pendingGuest)) ?
-        <GuestBooking key={barberKey} slug={slug} handle={barberHandle} name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}/>
+        <GuestBooking key={barberKey} slug={slug} handle={barberHandle}
+          name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}
+          activeSession={matched === 'ready' ? session : session === null ? null : undefined}
+          onSessionChanged={() => {
+            sessionChannel.current?.postMessage('changed');
+            restore(true);
+          }}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
         {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}

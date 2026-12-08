@@ -14,7 +14,7 @@ function errorMessage(error: unknown) {
   if (error instanceof ApiError) {
     if (error.message === 'GUEST_CODE_INVALID') return 'הקוד שגוי. אפשר לנסות שוב.';
     if (error.message === 'GUEST_CODE_EXPIRED') return 'הקוד לא זמין עוד. אפשר לבקש קוד חדש.';
-    if (error.message === 'GUEST_INVITATION_UNAVAILABLE') return 'קישור התור אינו זמין. התור נשאר מוזמן; אפשר לפנות למספרה.';
+    if (error.message === 'GUEST_INVITATION_UNAVAILABLE') return 'לא ניתן לשייך את התור. אפשר לפנות למספרה לבירור.';
     if (error.message === 'GUEST_VERIFICATION_UNAVAILABLE') return 'האימות לא הצליח. בדקו את המספר או פנו למספרה.';
     if (error.message === 'INVALID_CREDENTIALS') return 'הכניסה נכשלה. בדקו את קוד הכניסה לדמו.';
     if (error.status === 429) return 'יותר מדי ניסיונות. אפשר לנסות שוב בהמשך.';
@@ -22,22 +22,28 @@ function errorMessage(error: unknown) {
   return 'לא התקבל אישור קישור. אפשר לבדוק שוב; התור לא יבוטל.';
 }
 
-export function GuestClaim({path, invitation, historyUrl, onExit}: {
+export function GuestClaim({path, invitation, historyUrl, onExit, activeSession, onSessionChanged}: {
   path: string; invitation: string; historyUrl: string; onExit: () => void;
+  activeSession: Session | null | undefined; onSessionChanged: () => void;
 }) {
   const [mode, setMode] = useState<'new' | 'existing'>();
   const [phone, setPhone] = useState('');
   const [demoCode, setDemoCode] = useState('');
   const [otp, setOtp] = useState('');
   const [access, setAccess] = useState('');
-  const [credential, setCredential] = useState('');
+  const [completed, setCompleted] = useState<{session: Session; credential?: string}>();
+  const [lostSession, setLostSession] = useState(false);
+  const ownsCompletedSession = !!completed && !!activeSession
+    && activeSession.csrf_token === completed.session.csrf_token
+    && activeSession.principal.subject === completed.session.principal.subject
+    && activeSession.principal.business_id === completed.session.principal.business_id
+    && activeSession.principal.role === 'CUSTOMER';
   const login = useRef<Session | undefined>(undefined);
   const newCode = useRef('');
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
-  const [sessionReady, setSessionReady] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const codeField = useRef<HTMLInputElement>(null);
 
@@ -45,6 +51,14 @@ export function GuestClaim({path, invitation, historyUrl, onExit}: {
     if (done || mode) heading.current?.focus();
   }, [mode, done]);
   useEffect(() => { if (demoCode) codeField.current?.focus(); }, [demoCode]);
+  useEffect(() => {
+    // Pending revalidation already hides the credential in the render. Once
+    // logout/replacement is confirmed, discard it so it cannot appear again.
+    if (completed && activeSession !== undefined && !ownsCompletedSession) {
+      setCompleted(undefined);
+      setLostSession(true);
+    }
+  }, [activeSession, completed, ownsCompletedSession]);
 
   function post<T>(endpoint: string, payload: unknown, csrf?: string) {
     return api<T>(path + '/claim/' + endpoint, {
@@ -86,25 +100,34 @@ export function GuestClaim({path, invitation, historyUrl, onExit}: {
     });
   }
 
+  async function signInNew() {
+    try {
+      const signed = await session(newCode.current);
+      setCompleted({session: signed, credential: newCode.current});
+      newCode.current = '';
+      onSessionChanged();
+    } catch {
+      // The claim has committed. Do not reveal a reusable credential without
+      // the matching live session; allow an in-tab retry after this failure.
+      setError('התור שויך, אבל הכניסה האוטומטית לא הצליחה. אפשר לנסות להיכנס שוב.');
+    }
+  }
+
   function finish(event: FormEvent) {
     event.preventDefault();
     void run(async () => {
       if (mode === 'existing') {
-        if (!login.current) login.current = await session(access);
-        await post('account', {invitation, code: otp}, login.current.csrf_token);
-        setSessionReady(true);
+        if (!login.current) {
+          login.current = await session(access);
+          onSessionChanged();
+        }
+        const signed = login.current;
+        await post('account', {invitation, code: otp}, signed.csrf_token);
+        setCompleted({session: signed});
       } else if (mode === 'new') {
         if (!newCode.current) newCode.current = demoCredential();
         await post('signup', {invitation, code: otp, access_code: newCode.current});
-        setCredential(newCode.current);
-        try {
-          await session(newCode.current);
-          setSessionReady(true);
-        } catch {
-          // The claim has already committed, even if session creation failed.
-          // Offer the actual credential rather than presenting a failed claim.
-          setError('התור שויך, אבל הכניסה האוטומטית לא הצליחה. אפשר להיכנס עם הקוד שמופיע כאן.');
-        }
+        await signInNew();
       } else return;
       setOtp('');
       setAccess('');
@@ -114,13 +137,18 @@ export function GuestClaim({path, invitation, historyUrl, onExit}: {
   }
 
   if (done) return <section>
-    <h3 tabIndex={-1} ref={heading}>התור נשמר בחשבון שלך</h3>
-    {credential && <><p>זה קוד הכניסה שלך לסביבת ההדגמה. אפשר להעתיק אותו עכשיו; הוא לא נשמר בדפדפן.</p>
+    <h3 tabIndex={-1} ref={heading}>{lostSession ? 'החיבור לחשבון הסתיים' : 'התור נשמר בחשבון שלך'}</h3>
+    {ownsCompletedSession && completed?.credential && <>
+      <p>זה קוד הכניסה שלך לסביבת ההדגמה. אפשר להעתיק אותו עכשיו; הוא לא נשמר בדפדפן.</p>
       <label htmlFor="demo-credential">קוד הכניסה לדמו</label>
-      <input id="demo-credential" dir="ltr" autoComplete="off" value={credential} readOnly/></>}
+      <input id="demo-credential" dir="ltr" autoComplete="off" value={completed.credential} readOnly/>
+    </>}
     {error && <p role="alert">{error}</p>}
-    {sessionReady ? <a href={historyUrl}>לתורים שלי</a> :
-      <a href={historyUrl.replace(/\/appointments$/, '/login')}>למסך הכניסה</a>}
+    {ownsCompletedSession && <a href={historyUrl}>לתורים שלי</a>}
+    {completed && activeSession === undefined && <p role="status">בודקים את מצב הכניסה…</p>}
+    {!completed && newCode.current && activeSession === null &&
+      <button type="button" disabled={busy} onClick={() => void run(signInNew)}>לנסות להיכנס שוב</button>}
+    {lostSession && <a href={historyUrl.replace(/\/appointments$/, '/login')}>למסך הכניסה</a>}
   </section>;
 
   return <section aria-label="שיוך התור לחשבון">

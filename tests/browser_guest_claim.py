@@ -11,10 +11,10 @@ from app.core.auth_sessions import InMemorySessionStore
 from app.main import app
 from test_guest_booking import guest_clock, get_appointments
 from test_guest_claim import opted
-from test_tenant_context import browser, http_data, two_businesses
+from test_tenant_context import browser, execute, http_data, two_businesses
 
 
-@pytest.mark.parametrize("choice", ["new", "existing", "skip"])
+@pytest.mark.parametrize("choice", ["new", "existing", "skip", "cancelled", "logout", "replace"])
 def test_guest_can_claim_or_skip_after_booking(opted, choice):
     from playwright.sync_api import expect, sync_playwright
 
@@ -24,7 +24,8 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
         app.state.auth_sessions = InMemorySessionStore(lambda: now)
         chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
         try:
-            page = chromium.new_page(viewport={"width": 320, "height": 740}, timezone_id="Asia/Jerusalem")
+            context = chromium.new_context(viewport={"width": 320, "height": 740}, timezone_id="Asia/Jerusalem")
+            page = context.new_page()
             page.clock.install(time=now)
             successes = []
 
@@ -42,7 +43,7 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
                     successes.append(url.path.split("/")[-1])
                 route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
 
-            page.route("**/*", relay)
+            page.context.route("**/*", relay)
             page.goto(DEVELOPMENT_ORIGIN + "/b/first/book/barber/1")
             page.get_by_role("button", name="קביעת תור בלי הרשמה").click()
             page.get_by_role("checkbox", name="Haircut").check()
@@ -59,7 +60,7 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
                 expect(page.get_by_role("button", name="קביעת תור בלי הרשמה")).to_be_visible()
                 assert not successes and get_appointments(path) == before
                 return
-            page.get_by_role("button", name="פתיחת חשבון ושמירת התור" if choice == "new" else "כבר יש לי חשבון").click()
+            page.get_by_role("button", name="כבר יש לי חשבון" if choice == "existing" else "פתיחת חשבון ושמירת התור").click()
             if choice == "existing":
                 page.get_by_label("קוד כניסה לדמו").fill(codes["CUSTOMER"])
             page.get_by_label("הטלפון שנמסר בהזמנה").fill("0505551234")
@@ -74,9 +75,42 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
                 page.get_by_role("button", name="אימות ושמירת התור").click()
                 expect(page.get_by_role("alert")).to_have_text("הקוד שגוי. אפשר לנסות שוב.")
                 assert get_appointments(path) == before
+            if choice == "cancelled":
+                execute(path, "UPDATE appointments SET status='CANCELLED'")
+                field.fill(code)
+                page.get_by_role("button", name="אימות ושמירת התור").click()
+                expect(page.get_by_role("alert")).to_have_text("לא ניתן לשייך את התור. אפשר לפנות למספרה לבירור.")
+                assert successes == ["challenge"] and get_appointments(path) == before
+                return
             field.fill(code)
             page.get_by_role("button", name="אימות ושמירת התור").click()
             expect(page.get_by_role("heading", name="התור נשמר בחשבון שלך")).to_be_focused()
+            if choice in ("logout", "replace"):
+                revealed = page.get_by_label("קוד הכניסה לדמו")
+                expect(revealed).to_be_visible()
+                sibling = page.context.new_page()
+                sibling.clock.install(time=now)
+                sibling.goto(DEVELOPMENT_ORIGIN + "/b/first/appointments")
+                expect(sibling.get_by_role("button", name="יציאה")).to_be_visible()
+                if choice == "logout":
+                    sibling.get_by_role("button", name="יציאה").click()
+                    expect(sibling.get_by_label("קוד גישה")).to_be_visible()
+                else:
+                    # Replace the session through the normal dev sign-in endpoint
+                    # with the seeded synthetic customer and notify other tabs.
+                    assert sibling.evaluate("""async code => {
+                      const r = await fetch('/api/v1/auth/dev-session', {
+                        method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Protection':'1'},
+                        body: JSON.stringify({access_code: code}),
+                      });
+                      const channel = new BroadcastChannel('barbershop-session');
+                      channel.postMessage('changed');
+                      channel.close();
+                      return r.status;
+                    }""", codes["CUSTOMER"]) == 200
+                expect(revealed).to_have_count(0)
+                assert page.evaluate("sessionStorage.length + localStorage.length") == 0
+                return
             assert page.evaluate("sessionStorage.length + localStorage.length") == 0
             page.get_by_role("link", name="לתורים שלי").click()
             expect(page.get_by_role("link", name="התורים שלי", exact=True)).to_be_visible()
