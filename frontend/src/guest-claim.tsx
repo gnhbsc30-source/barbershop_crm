@@ -22,6 +22,13 @@ function errorMessage(error: unknown) {
   return 'לא התקבל אישור קישור. אפשר לבדוק שוב; התור לא יבוטל.';
 }
 
+type SignupAccount = {account_subject: string; business_id: Session['principal']['business_id']};
+
+function sameSignupAccount(signed: Session, expected: SignupAccount) {
+  return signed.principal.role === 'CUSTOMER' && signed.principal.subject === expected.account_subject
+    && signed.principal.business_id === expected.business_id;
+}
+
 export function GuestClaim({path, invitation, historyUrl, onExit, activeSession, onSessionChanged}: {
   path: string; invitation: string; historyUrl: string; onExit: () => void;
   activeSession: Session | null | undefined; onSessionChanged: () => void;
@@ -33,6 +40,7 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
   const [access, setAccess] = useState('');
   const [completed, setCompleted] = useState<{session: Session; credential?: string}>();
   const [lostSession, setLostSession] = useState(false);
+  const [pendingSignup, setPendingSignup] = useState<SignupAccount>();
   const ownsCompletedSession = !!completed && !!activeSession
     && activeSession.csrf_token === completed.session.csrf_token
     && activeSession.principal.subject === completed.session.principal.subject
@@ -59,6 +67,21 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
       setLostSession(true);
     }
   }, [activeSession, completed, ownsCompletedSession]);
+
+  useEffect(() => {
+    if (!done || busy || !pendingSignup || !activeSession) return;
+    // A response can be lost after the browser accepts the session cookie.
+    // Reconcile only against the newly verified server identity, never just
+    // the presence of some signed-in customer in the same salon.
+    if (sameSignupAccount(activeSession, pendingSignup) && newCode.current) {
+      setCompleted({session: activeSession, credential: newCode.current});
+    } else {
+      setLostSession(true);
+    }
+    newCode.current = '';
+    setPendingSignup(undefined);
+    setError('');
+  }, [activeSession, busy, done, pendingSignup]);
 
   function post<T>(endpoint: string, payload: unknown, csrf?: string) {
     return api<T>(path + '/claim/' + endpoint, {
@@ -100,16 +123,18 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
     });
   }
 
-  async function signInNew() {
+  async function signInNew(expected: SignupAccount) {
     try {
       const signed = await session(newCode.current);
+      if (!sameSignupAccount(signed, expected)) throw new Error('Unexpected signup session');
       setCompleted({session: signed, credential: newCode.current});
       newCode.current = '';
-      onSessionChanged();
+      setPendingSignup(undefined);
     } catch {
-      // The claim has committed. Do not reveal a reusable credential without
-      // the matching live session; allow an in-tab retry after this failure.
-      setError('התור שויך, אבל הכניסה האוטומטית לא הצליחה. אפשר לנסות להיכנס שוב.');
+      // A failed response does not tell us whether the browser got a cookie.
+      setError('התור שויך. אם הכניסה לא הושלמה, אפשר לנסות שוב.');
+    } finally {
+      onSessionChanged();
     }
   }
 
@@ -126,8 +151,10 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
         setCompleted({session: signed});
       } else if (mode === 'new') {
         if (!newCode.current) newCode.current = demoCredential();
-        await post('signup', {invitation, code: otp, access_code: newCode.current});
-        await signInNew();
+        const expected = await post<SignupAccount>('signup', {invitation, code: otp, access_code: newCode.current});
+        setPendingSignup(expected);
+        if (activeSession === null) await signInNew(expected);
+        else onSessionChanged();
       } else return;
       setOtp('');
       setAccess('');
@@ -145,9 +172,9 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
     </>}
     {error && <p role="alert">{error}</p>}
     {ownsCompletedSession && <a href={historyUrl}>לתורים שלי</a>}
-    {completed && activeSession === undefined && <p role="status">בודקים את מצב הכניסה…</p>}
-    {!completed && newCode.current && activeSession === null &&
-      <button type="button" disabled={busy} onClick={() => void run(signInNew)}>לנסות להיכנס שוב</button>}
+    {(completed || pendingSignup) && activeSession === undefined && <p role="status">בודקים את מצב הכניסה…</p>}
+    {pendingSignup && newCode.current && activeSession === null &&
+      <button type="button" disabled={busy} onClick={() => void run(() => signInNew(pendingSignup))}>לנסות להיכנס שוב</button>}
     {lostSession && <a href={historyUrl.replace(/\/appointments$/, '/login')}>למסך הכניסה</a>}
   </section>;
 

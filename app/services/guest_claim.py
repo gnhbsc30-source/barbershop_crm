@@ -106,7 +106,7 @@ class GuestClaim:
                         if (saved and saved["is_active"] and saved["username"] == selector
                                 and saved["customer_id"] == row["claimed_customer_id"]
                                 and verify_access_secret(saved["password_hash"], secret)):
-                            return
+                            return claimed
                     raise ClaimError("GUEST_INVITATION_UNAVAILABLE")
                 self._unclaimed(row)
                 if (not row["code_tag"] or row["code_until"] <= now or not row["remaining"]):
@@ -124,7 +124,7 @@ class GuestClaim:
                         self.db, row, account_id, customer, revision, credentials is not None
                     ):
                         raise ClaimError("GUEST_INVITATION_UNAVAILABLE")
-                    return
+                    return account_id
         except sqlite3.IntegrityError:
             raise ClaimError("GUEST_CREDENTIAL_UNAVAILABLE") from None
         except AuthenticationError:

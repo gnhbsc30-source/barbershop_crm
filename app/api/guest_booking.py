@@ -221,9 +221,12 @@ async def claim_signup(request: Request, slug: str, handle: str):
     write_headers(request)
     data = await read_customer_body(request, ClaimSignup, unique_members=True)
 
-    def finish(service, _):
-        service.finish(data.code, credentials=data.access_code)
-        return {"claimed": True}
+    def finish(service, business):
+        account_id = service.finish(data.code, credentials=data.access_code)
+        # This non-secret reference identifies the expected principal after
+        # verified signup; it is not a session or an access credential.
+        return {"claimed": True, "account_subject": f"customer_account:{account_id}",
+                "business_id": business}
 
     return await run_in_threadpool(claim_operation, request, slug, handle, data, finish)
 

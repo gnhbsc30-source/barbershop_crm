@@ -59,11 +59,14 @@ def test_signup_reuses_auth_and_does_not_leak_other_guests_with_same_phone(opted
         assert signup(client, receipt["claim_invitation"], wrong, credential).json() == {
             "error": {"code": "GUEST_CODE_INVALID"}}
         assert get_appointments(path) == before
-        assert signup(client, receipt["claim_invitation"], code, credential).json() == {"claimed": True}
-        assert signup(client, receipt["claim_invitation"], code, credential).json() == {"claimed": True}
+        claimed = signup(client, receipt["claim_invitation"], code, credential).json()
+        assert claimed["claimed"] is True and claimed["business_id"] == 1
+        assert set(claimed) == {"claimed", "business_id", "account_subject"}
+        assert signup(client, receipt["claim_invitation"], code, credential).json() == claimed
         assert signup(client, receipt["claim_invitation"], code, generate_access_code()).status_code == 409
         assert client.get("/api/v1/customer/appointments").status_code == 401
-        assert login(client, credential).status_code == 200
+        issued = login(client, credential)
+        assert issued.status_code == 200 and issued.json()["principal"]["subject"] == claimed["account_subject"]
         items = client.get("/api/v1/customer/appointments").json()["appointments"]
         assert [item["start_datetime"] for item in items] == [receipt["start_datetime"]]
         after = get_appointments(path)
@@ -171,4 +174,4 @@ def test_transfer_failure_rolls_back_new_account_and_can_retry(opted, monkeypatc
         with closing(open_development_database(path)) as db:
             assert db.execute("SELECT count(*) FROM customer_accounts").fetchone()[0] == 1
         assert get_appointments(path) == before
-        assert signup(client, token, code, credential).json() == {"claimed": True}
+        assert signup(client, token, code, credential).json()["claimed"] is True
