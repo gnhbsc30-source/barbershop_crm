@@ -1,6 +1,6 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
-import {api, ApiError} from './api';
+import {api, ApiError, demoSignIn} from './api';
 import type {Session} from './api';
 import {encodeJson} from './transport';
 
@@ -48,12 +48,15 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
     && activeSession.principal.role === 'CUSTOMER';
   const login = useRef<Session | undefined>(undefined);
   const newCode = useRef('');
+  const latestSession = useRef(activeSession);
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const codeField = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => { latestSession.current = activeSession; }, [activeSession]);
 
   useEffect(() => {
     if (done || mode) heading.current?.focus();
@@ -91,11 +94,6 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
     });
   }
 
-  function session(accessCode: string) {
-    return api<Session>('/auth/dev-session', {method: 'POST', body: encodeJson({access_code: accessCode}),
-      headers: {'Content-Type': 'application/json', 'X-CSRF-Protection': '1'}});
-  }
-
   function startMode(choice: 'new' | 'existing') {
     setError('');
     setMode(choice);
@@ -125,7 +123,8 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
 
   async function signInNew(expected: SignupAccount) {
     try {
-      const signed = await session(newCode.current);
+      if (latestSession.current !== null) return;
+      const signed = await demoSignIn(newCode.current, true);
       if (!sameSignupAccount(signed, expected)) throw new Error('Unexpected signup session');
       setCompleted({session: signed, credential: newCode.current});
       newCode.current = '';
@@ -143,7 +142,7 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
     void run(async () => {
       if (mode === 'existing') {
         if (!login.current) {
-          login.current = await session(access);
+          login.current = await demoSignIn(access);
           onSessionChanged();
         }
         const signed = login.current;
@@ -153,7 +152,9 @@ export function GuestClaim({path, invitation, historyUrl, onExit, activeSession,
         if (!newCode.current) newCode.current = demoCredential();
         const expected = await post<SignupAccount>('signup', {invitation, code: otp, access_code: newCode.current});
         setPendingSignup(expected);
-        if (activeSession === null) await signInNew(expected);
+        // Choose based on the latest committed render after signup returns.
+        // Without cross-tab locking, let the user opt into a guarded retry.
+        if (latestSession.current === null && navigator.locks) await signInNew(expected);
         else onSessionChanged();
       } else return;
       setOtp('');

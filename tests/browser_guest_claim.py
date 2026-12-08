@@ -15,7 +15,7 @@ from test_auth_api import login
 from test_tenant_context import browser, execute, http_data, two_businesses
 
 
-@pytest.mark.parametrize("choice", ["new", "existing", "skip", "cancelled", "logout", "replace", "lost-signin-body", "failed-signin", "recovery-other-account"])
+@pytest.mark.parametrize("choice", ["new", "existing", "skip", "cancelled", "logout", "replace", "lost-signin-body", "failed-signin", "recovery-other-account", "signup-after-session-change"])
 def test_guest_can_claim_or_skip_after_booking(opted, choice):
     from playwright.sync_api import expect, sync_playwright
 
@@ -30,6 +30,8 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
             page.clock.install(time=now)
             successes = []
             interrupted = []
+            login_requests = []
+            paused_signup = []
 
             def relay(route):
                 req = route.request
@@ -38,6 +40,8 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
                     route.abort()
                     return
                 target = url.path + (("?" + url.query) if url.query else "")
+                if target == "/api/v1/auth/dev-session":
+                    login_requests.append("signin")
                 if target == "/api/v1/auth/dev-session" and choice == "failed-signin" and not interrupted:
                     interrupted.append(choice)
                     route.fulfill(status=503, content_type="application/json", body='{"error":{"code":"AUTH_SERVICE_UNAVAILABLE"}}')
@@ -47,6 +51,9 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
                 client.cookies.clear()
                 if "/claim/" in target and response.status_code == 200:
                     successes.append(url.path.split("/")[-1])
+                if target.endswith("/claim/signup") and choice == "signup-after-session-change":
+                    paused_signup.append((route, response))
+                    return
                 if target == "/api/v1/auth/dev-session" and choice in ("lost-signin-body", "recovery-other-account") and not interrupted:
                     assert response.status_code == 200 and "set-cookie" in response.headers
                     interrupted.append(choice)
@@ -102,6 +109,23 @@ def test_guest_can_claim_or_skip_after_booking(opted, choice):
                 return
             field.fill(code)
             page.get_by_role("button", name="אימות ושמירת התור").click()
+            if choice == "signup-after-session-change":
+                expect(page.get_by_role("button", name="אימות ושמירת התור")).to_be_disabled()
+                sibling = context.new_page()
+                sibling.clock.install(time=now)
+                sibling.goto(DEVELOPMENT_ORIGIN + "/b/first/login")
+                sibling.get_by_label("קוד גישה").fill(codes["CUSTOMER"])
+                sibling.get_by_role("button", name="כניסה", exact=True).click()
+                expect(sibling.get_by_role("button", name="יציאה")).to_be_visible()
+                expect(page.get_by_role("button", name="יציאה")).to_be_visible()
+                route, response = paused_signup.pop()
+                route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+                expect(page.get_by_role("heading", name="החיבור לחשבון הסתיים")).to_be_visible()
+                assert login_requests == ["signin"]
+                expect(page.get_by_label("קוד הכניסה לדמו")).to_have_count(0)
+                assert sibling.evaluate("""async () => (await (await fetch('/api/v1/auth/me')).json()).principal.subject""") == "customer_account:1"
+                assert len(get_appointments(path)) == 1 and successes == ["challenge", "signup"]
+                return
             if choice == "recovery-other-account":
                 expect(page.get_by_role("heading", name="החיבור לחשבון הסתיים")).to_be_visible()
                 assert interrupted == [choice] and len(get_appointments(path)) == 1

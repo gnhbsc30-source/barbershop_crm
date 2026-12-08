@@ -175,3 +175,27 @@ def test_transfer_failure_rolls_back_new_account_and_can_retry(opted, monkeypatc
             assert db.execute("SELECT count(*) FROM customer_accounts").fetchone()[0] == 1
         assert get_appointments(path) == before
         assert signup(client, token, code, credential).json()["claimed"] is True
+
+
+def test_signup_signin_cannot_rotate_a_presented_session(opted):
+    path, codes = opted
+    with browser() as client:
+        receipt, _ = book_guest(client)
+        token = receipt["claim_invitation"]
+        code = get_challenge(client, token)
+        credential = generate_access_code()
+        assert signup(client, token, code, credential).status_code == 200
+        assigned = get_appointments(path)
+        original = login(client, codes["CUSTOMER"]).json()
+        body = {"access_code": credential, "preserve_session": True}
+        denied = client.post("/api/v1/auth/dev-session", json=body, headers=HEADERS)
+        assert denied.status_code == 409
+        assert denied.json() == {"error": {"code": "SESSION_ALREADY_PRESENT"}}
+        assert "Set-Cookie" not in denied.headers
+        assert client.get("/api/v1/auth/me").json() == original
+        assert get_appointments(path) == assigned
+        # With no session cookie, the guarded sign-in succeeds normally.
+        client.cookies.clear()
+        signed = client.post("/api/v1/auth/dev-session", json=body, headers=HEADERS)
+        assert signed.status_code == 200
+        assert signed.json()["principal"]["subject"] != original["principal"]["subject"]

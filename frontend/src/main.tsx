@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
-import {api, ApiError} from './api';
+import {api, ApiError, demoSignIn} from './api';
 import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
 import {GuestBooking, pendingGuestAttempt} from './guest-booking';
@@ -213,11 +213,7 @@ function App() {
     try {
       setTenant(undefined);
       setLogoutPending(false);
-      setSession(await api<Session>('/auth/dev-session', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-CSRF-Protection': '1'},
-        body: JSON.stringify({access_code: accessCode}),
-      }));
+      setSession(await demoSignIn(accessCode));
       sessionChannel.current?.postMessage('changed');
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 429) {
