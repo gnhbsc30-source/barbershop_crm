@@ -26,6 +26,7 @@ router = APIRouter(prefix="/api/v1/auth")
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     access_code: str = Field(min_length=60, max_length=60, repr=False)
+    preserve_session: bool = False
 
 
 class PrincipalResponse(BaseModel):
@@ -122,6 +123,10 @@ async def read_login_request(request: Request) -> LoginRequest:
 @router.post("/dev-session", response_model=SessionResponse)
 async def create_session(request: Request, response: Response):
     data = await read_login_request(request)
+    # A background signup must not rotate any presented cookie, even if
+    # revalidation has not caught up. GET /me can clear a stale cookie.
+    if data.preserve_session and SESSION_COOKIE in request.cookies:
+        raise AuthHTTPError(409, "SESSION_ALREADY_PRESENT")
     issued = await run_in_threadpool(
         login_verified_session, request.app, data.access_code, request.cookies.get(SESSION_COOKIE),
     )

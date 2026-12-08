@@ -39,7 +39,7 @@ def test_quality_gate_rejects_empty_report(tmp_path):
         validate_report(path)
 
 
-MANDATORY_BROWSER_SUITES = {"browser_web_foundation", "browser_owner_calendar", "browser_owner_setup", "browser_staff_calendar", "browser_guest_booking"}
+MANDATORY_BROWSER_SUITES = {"browser_web_foundation", "browser_owner_calendar", "browser_owner_setup", "browser_staff_calendar", "browser_guest_booking", "browser_guest_claim"}
 
 
 @pytest.mark.parametrize("missing_module", sorted(MANDATORY_BROWSER_SUITES))

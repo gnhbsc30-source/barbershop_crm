@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
-import {api, ApiError} from './api';
+import {api, ApiError, demoSignIn} from './api';
 import type {Session} from './api';
 import {Customer, CustomerAppointments} from './customer';
 import {GuestBooking, pendingGuestAttempt} from './guest-booking';
@@ -213,11 +213,7 @@ function App() {
     try {
       setTenant(undefined);
       setLogoutPending(false);
-      setSession(await api<Session>('/auth/dev-session', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-CSRF-Protection': '1'},
-        body: JSON.stringify({access_code: accessCode}),
-      }));
+      setSession(await demoSignIn(accessCode));
       sessionChannel.current?.postMessage('changed');
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 429) {
@@ -234,6 +230,7 @@ function App() {
   async function logout() {
     if (!session || actionPending.current) return;
     bookingGuard.current = null;
+    setGuestOpen(undefined);
     ownerAttemptInFlight.current = undefined;
     setOwnerSaved(undefined);
     restoreRequest.current?.abort();
@@ -303,8 +300,15 @@ function App() {
         <a href={base + '/book'}>לכל הספרים</a>
       </section>
       : logoutPending ? <p role="status">האזור האישי מוסתר עד שהיציאה תושלם.</p>
-      : !session && barberHandle && (guestOpen === barberKey || pendingGuest) ?
-        <GuestBooking key={barberKey} slug={slug} handle={barberHandle} name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}/>
+      : barberHandle && ((guestOpen === barberKey && (!session || (session.principal.role === 'CUSTOMER' && matched !== 'mismatch'))) ||
+        (!session && pendingGuest)) ?
+        <GuestBooking key={barberKey} slug={slug} handle={barberHandle}
+          name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}
+          activeSession={matched === 'ready' ? session : session === null ? null : undefined}
+          onSessionChanged={() => {
+            sessionChannel.current?.postMessage('changed');
+            restore(true);
+          }}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
         {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}

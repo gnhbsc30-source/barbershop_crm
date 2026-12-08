@@ -46,3 +46,14 @@ export function customerPost<T>(slug: string, path: string, csrfToken: string, p
     headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'X-Barbershop-Slug': slug, ...(version ? {'If-Match': version} : {})},
   });
 }
+
+// Serialize application sign-ins across tabs when Web Locks is supported.
+// The lock spans receipt of Set-Cookie, even if JSON parsing fails afterward.
+export function demoSignIn(accessCode: FormDataEntryValue | null, preserveSession = false) {
+  const signIn = () => api<Session>('/auth/dev-session', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Protection': '1'},
+    body: JSON.stringify({access_code: accessCode, ...(preserveSession ? {preserve_session: true} : {})}),
+  });
+  return navigator.locks ? navigator.locks.request('barbershop-demo-sign-in', signIn) : signIn();
+}
