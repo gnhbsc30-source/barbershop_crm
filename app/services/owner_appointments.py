@@ -1,10 +1,11 @@
 """Tenant-scoped owner appointment reads and commands."""
 
 from datetime import datetime, timedelta, timezone
+from secrets import compare_digest
 import hashlib
 import json
 
-from app.db import repositories
+from app.db import repositories, staff_moves
 from app.db.database import ensure_owner_booking_attempts, read_snapshot, transaction
 from app.exceptions.customer import CustomerAlreadyExistsError
 from app.services.appointment_revision import appointment_etag, next_revision, parse_revision
@@ -70,6 +71,38 @@ class OwnerAppointments:
         if len(rows) > 200:
             raise OwnerAppointmentError("BOOKING_OPTIONS_LIMIT_EXCEEDED")
         return {"staff": [{"staff_id": row["id"], "staff_name": row["name"]} for row in rows]}
+
+    def _staff_permission_rows(self):
+        rows = staff_moves.list_members(self.connection, self.business_id)
+        if len(rows) > 200:
+            raise OwnerAppointmentError("BOOKING_OPTIONS_LIMIT_EXCEEDED")
+        return rows
+
+    def _staff_permission_version(self, row):
+        return appointment_etag(self.business_id, str(row["generation"]),
+                                ["staff-move-grant", row["staff_id"], row["user_id"], row["enabled"]])
+
+    def staff_permissions(self):
+        with read_snapshot(self.connection):
+            rows = self._staff_permission_rows()
+            return {"staff": [{"staff_id": row["staff_id"], "staff_name": row["staff_name"],
+                               "enabled": bool(row["enabled"]), "version": self._staff_permission_version(row)}
+                              for row in rows],
+                    "moves": staff_moves.recent_moves(self.connection, self.business_id)}
+
+    def set_staff_move_permission(self, staff_id, version, enabled):
+        with transaction(self.connection):
+            owner = repositories.get_user_account_identity(self.connection, self.business_id, self.owner_user_id)
+            if (owner is None or owner["role"] != "OWNER" or not owner["is_active"]
+                    or not owner["business_is_active"]):
+                raise OwnerAppointmentError("UNAUTHENTICATED")
+            row = next((row for row in self._staff_permission_rows() if row["staff_id"] == staff_id), None)
+            if row is None:
+                raise OwnerAppointmentError("STAFF_NOT_FOUND")
+            if not compare_digest(self._staff_permission_version(row), version):
+                raise OwnerAppointmentError("APPOINTMENT_VERSION_MISMATCH")
+            staff_moves.ensure_tables(self.connection)
+            staff_moves.set_grant(self.connection, self.business_id, staff_id, row["user_id"], enabled)
 
     def booking_options(self, service_ids):
         with read_snapshot(self.connection):

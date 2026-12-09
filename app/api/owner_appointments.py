@@ -5,6 +5,7 @@ import re
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import StrictBool
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
@@ -128,6 +129,46 @@ def detail(appointment_id: str, request: Request, context=Depends(require_owner)
 
 def require_owner_mutation(context=Depends(require_csrf_session)):
     return require_owner(context)
+
+
+class StaffMovePermission(StrictModel):
+    enabled: StrictBool
+
+
+class StaffMovePermissionRow(StaffMovePermission):
+    staff_id: PositiveID
+    staff_name: str
+    version: str
+
+
+class StaffMoveAuditRow(StrictModel):
+    notice_id: PositiveID
+    appointment_id: PositiveID
+    staff_name: str
+    previous_start: str
+    new_start: str
+
+
+class TeamPermissions(StrictModel):
+    staff: list[StaffMovePermissionRow]
+    moves: list[StaffMoveAuditRow]
+
+
+@router.get("/staff-permissions", response_model=TeamPermissions)
+def team_permissions(request: Request, context=Depends(require_owner)):
+    query_keys(request)
+    return execute_owner(request, context, lambda service: service.staff_permissions())
+
+
+@router.patch("/staff-permissions/{staff_id}", status_code=204, openapi_extra=request_contract(StaffMovePermission))
+async def staff_permission(staff_id: str, request: Request, context=Depends(require_owner_mutation)):
+    query_keys(request)
+    staff = positive_query(staff_id)
+    expected = appointment_if_match(request)
+    data = await read_customer_body(request, StaffMovePermission, unique_members=True)
+    await run_in_threadpool(execute_owner, request, context,
+                            lambda service: service.set_staff_move_permission(staff, expected, data.enabled))
+    return Response(status_code=204)
 
 
 @router.get("/customers", response_model=CustomerPage)

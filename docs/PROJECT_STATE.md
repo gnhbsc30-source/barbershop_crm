@@ -5,15 +5,21 @@
 
 ## 1. Current Phase
 
-**Phase:** Two-sided local development MVP → OWNER setup and first booking
+**Phase:** Local-development MVP for customer, owner and staff, with separate private design prototypes.
 
-**Current milestone:** Stage 30B.4A was merged through PR #7 (merge commit `cb108d0fc731d8018d7c11924b120b381c5b25d3`). Its merged tree matches the independently reviewed feature head. Stage 30B.4B was independently reviewed and merged through PR #8 (merge commit `9fe8f87aef308184de21607b9f9ed4cb4d6f9277`). Stage 30B.4C was independently reviewed and merged through PR #9 (merge commit `1eac9e01fe19811adbf3e7dfeb74d8ce06f9265b`). Durable OWNER create recovery was independently reviewed and merged through PR #10 (merge commit `3ce7a2599b3b501806175c4faaa55d3369529889`). OWNER cancellation and attendance were independently reviewed and merged through PR #11 (merge commit `092001c9129b05e47a0fe1f9b9befbf8d85413aa`). CUSTOMER ranked alternatives were independently reviewed and merged through PR #12 (merge commit `a7bc046a3f10f9cd377bc8df7298d209580b6895`). CUSTOMER self-cancellation was independently reviewed and merged through PR #13 (merge commit `bf41a4345ee89ff80dde1588be922964d5826c03`). CUSTOMER self-rescheduling was independently reviewed and merged through PR #14 (merge commit `3b8f9c6901ec7f5da174a668c888469588aa0c8c`). The quality gate merged through PR #15 (merge commit `cdde124ddf7164dc0803b51c807f7fd2c398118b`); GitHub now requires its full-suite check on `main`. The current milestone is functional OWNER setup for a pre-provisioned tenant, with no deployment or visual redesign.
+**Latest verified main:** PRs #16–#20 added owner setup and first opening, personal staff calendar, individual booking links, guest bookings, and opt-in simulated appointment linking after booking. PR #20 merged as `35ddc71dee58545b13adbca70ae6157b00ea8285`; no production deployment was initiated. The full regression gate is mandatory on main.
 
-**Main regression baseline:** **704 Python, 11 frontend and 18 Chromium tests passed** for merged PR #15.
+**Main regression baseline:** **776 server, 13 frontend and 34 Chromium tests passed** for PR #20. The post-merge main gate succeeded.
 
-**Next steps:** Verify OWNER setup and first booking through the supported launcher and its restarts, then obtain independent review and explicit merge approval. Stop before any visual design and ask Aminadav to choose the design direction. Do not deploy or start the next milestone without explicit approval.
+**Current branch scope:** Owner-controlled standing permission, off by default, for each active staff account to move only its own future appointments. This scope remains local/demo identity only. Test and independently review the exact revision before requesting explicit merge approval. Do not deploy.
 
 **STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
+
+### Standing staff appointment moves (current development milestone)
+
+- An authenticated owner can enable or revoke the time-only permission per linked staff account. The staff calendar discloses a conditional move token for its own future BOOKED appointments only when allowed; no phone, prices or notes are added to the staff response.
+- Both the preview and final save check the staff membership, salon, grant and appointment revision. Revocation and a later re-grant invalidate previously issued move tokens. Save checks the standing permission again within the same write transaction, uses existing policy and availability, and preserves barber, customer, status, terms and duration. Appointment and owner audit event commit together.
+- The owner team screen shows recent audited moves by actor and before/after appointment time. No per-action approval queue, cancellation delegation, customer notification, or production authentication is included.
 
 ### OWNER setup and first-booking checkpoint
 

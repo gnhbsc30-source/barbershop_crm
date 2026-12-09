@@ -85,3 +85,10 @@ fieldset { min-inline-size: 0; }
 .guest-option input { inline-size: auto; }
 .guest-times { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
 .guest-times button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 2px; }
+.team-permissions {list-style:none; padding:0; display:grid; gap:.75rem;}
+.team-permissions li {border:1px solid var(--line,#d7cdc3); padding:1rem; border-radius:.7rem; display:flex; flex-wrap:wrap; align-items:center; gap:.6rem 1rem;}
+.team-permissions label {display:flex; flex-direction:row; align-items:center; gap:.5rem; min-height:44px;}
+.team-permissions input[type="checkbox"] {width:1.15rem; height:1.15rem;}
+.staff-calendar-controls {min-inline-size:0; border:0; margin:0; padding:0;}
+.staff-appointments button {justify-self:start;}
+.visually-hidden {position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap;}
