@@ -163,7 +163,8 @@ def test_interrupted_grant_reconciles_late_commit_and_later_revoke(demo):
             browser.close()
 
 
-def test_owner_can_reach_and_revoke_permission_on_later_team_page(demo):
+@pytest.mark.parametrize("fail_first_next_page", [False, True])
+def test_owner_can_reach_and_revoke_permission_on_later_team_page(demo, fail_first_next_page):
     from contextlib import closing
     from playwright.sync_api import expect, sync_playwright
     from app.db import database
@@ -178,10 +179,16 @@ def test_owner_can_reach_and_revoke_permission_on_later_team_page(demo):
                        ((n,n,f"Page Barber {n}") for n in range(100,151)))
 
     def relay(route):
+        nonlocal fail_first_next_page
         req = route.request
         url = urlsplit(req.url)
         if url.netloc != "127.0.0.1:8000":
             route.abort()
+            return
+        if (fail_first_next_page and req.method == "GET" and url.query.startswith("after_id=")
+                and url.path == "/api/v1/owner/staff-permissions"):
+            fail_first_next_page = False
+            route.fulfill(status=503, json={"error":{"code":"SYNTHETIC_UNAVAILABLE"}})
             return
         response = client.request(req.method, url.path + ("?" + url.query if url.query else ""),
                                   headers=req.all_headers(), content=req.post_data_buffer, follow_redirects=False)
@@ -199,13 +206,33 @@ def test_owner_can_reach_and_revoke_permission_on_later_team_page(demo):
             page.get_by_role("button", name="כניסה", exact=True).click()
             toggle = page.get_by_role("checkbox", name="אפשר להזיז תורים: Page Barber 150", exact=True)
             expect(toggle).to_have_count(0)
+            expect_failure = fail_first_next_page
             page.get_by_role("button", name="עמוד הבא").press("Enter")
+            if expect_failure:
+                expect(page.get_by_role("alert")).to_be_visible()
+                expect(page.get_by_role("heading", name="רשימת הצוות, עמוד 2")).to_be_focused()
+                page.keyboard.press("Tab")
+                retry = page.get_by_role("button", name="רענון ההרשאות")
+                expect(retry).to_be_focused()
+                page.keyboard.press("Enter")
+                expect(toggle).to_be_enabled()
+                expect(page.get_by_role("heading", name="רשימת הצוות, עמוד 2")).to_be_focused()
+            else:
+                expect(toggle).to_be_enabled()
+                expect(page.get_by_role("heading", name="רשימת הצוות, עמוד 2")).to_be_focused()
+                page.keyboard.press("Tab")
+                expect(page.get_by_role("checkbox", name="אפשר להזיז תורים: Page Barber 149", exact=True)).to_be_focused()
             expect(toggle).to_be_enabled()
             toggle.press("Space")
             expect(toggle).to_be_checked()
             expect(toggle).to_be_enabled()
-            page.get_by_role("button", name="עמוד קודם").click()
+            page.get_by_role("button", name="עמוד קודם").press("Enter")
+            first = page.get_by_role("checkbox", name="אפשר להזיז תורים: Synthetic Barber A", exact=True)
+            expect(first).to_be_enabled()
             expect(toggle).to_have_count(0)
+            expect(page.get_by_role("heading", name="רשימת הצוות, עמוד 1")).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(first).to_be_focused()
             page.get_by_role("button", name="עמוד הבא").click()
             expect(toggle).to_be_checked()
             toggle.press("Space")

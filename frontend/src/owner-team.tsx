@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {ApiError} from './api';
 import {ownerRequest} from './owner-api';
 import {useOwnerAction} from './owner-common';
@@ -26,6 +26,8 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
   const [change, setChange] = useState<Change>();
   const [cursors, setCursors] = useState<Array<ResourceId | null>>([null]);
   const after = cursors.at(-1);
+  const rosterHeading = useRef<HTMLHeadingElement>(null);
+  const pageChanged = useRef(false);
   const verifying = change?.state === 'verifying';
   const status = readError ? '' : permissionMessage(change, data);
   const {act, busy} = useOwnerAction();
@@ -88,19 +90,32 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
     });
   }
 
+  // Move focus after the new page label renders, even while loading.
+  // Do not move it when a poll completes or the user is elsewhere.
+  useLayoutEffect(() => {
+    if (!pageChanged.current) return;
+    pageChanged.current = false;
+    rosterHeading.current?.focus();
+  }, [after]);
+
   function page(next: Array<ResourceId | null>) {
     if (busy || verifying) return;
     setChange(undefined);
     setData(undefined);
     setReadError(false);
+    pageChanged.current = true;
     setCursors(next);
   }
 
   return <section className="owner-panel">
     <h2>צוות והרשאות</h2>
     <p>ברירת המחדל היא צפייה בלבד. הרשאת הזזה מאפשרת לספר לשנות תאריך ושעה בתורים העתידיים שלו בלבד.</p>
+    <h3 ref={rosterHeading} tabIndex={-1}>רשימת הצוות, עמוד {cursors.length}</h3>
     {readError && <><p role="alert">לא ניתן לאמת את ההרשאות כרגע.</p>
-      <button type="button" onClick={() => setRefresh(n => n + 1)}>רענון ההרשאות</button></>}
+      <button type="button" onClick={() => {
+        rosterHeading.current?.focus();
+        setRefresh(n => n + 1);
+      }}>רענון ההרשאות</button></>}
     {!data && !readError && <p role="status">טוענים את הצוות…</p>}
     {data && !data.staff.length && <p>{after ? 'אין ספרים בעמוד הזה.' : 'אין ספרים עם חשבון פעיל בסביבת הפיתוח.'}</p>}
     {data && <ul className="team-permissions" role="list">{data.staff.map(member =>
