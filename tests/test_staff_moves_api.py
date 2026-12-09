@@ -177,3 +177,41 @@ def test_old_owner_form_cannot_grant_to_reassigned_account(client, http_data, st
                             json={"enabled":True})
     assert response.status_code == 412
     assert client.get(TEAM).json()["staff"][0]["enabled"] is False
+
+
+def test_team_pagination_and_individual_revoke_survive_large_roster(client, http_data, staff_credentials, clock):
+    path = http_data[0]
+    id = insert_appointment(path, "2027-01-04T10:00:00", "2027-01-04T10:45:00")
+    owner = signed(client, http_data[2]["OWNER"])
+    assert grant(client, owner, True).status_code == 204
+    first_version = client.get(TEAM).json()["staff"][0]["version"]
+    with closing(database.open_development_database(path)) as db, database.transaction(db):
+        # These filler rows exercise roster reads only. Actual tested requests
+        # use the two verified staff logins provisioned by the fixture.
+        db.executemany("INSERT INTO users(id,business_id,username,password_hash,role) VALUES(?,1,?,'unused','STAFF')",
+                       ((n, f"filler-{n}") for n in range(100, 301)))
+        db.executemany("INSERT INTO staff(id,business_id,user_id,name) VALUES(?,1,?,?)",
+                       ((n, n, f"Filler {n}") for n in range(100, 301)))
+    result = client.patch(TEAM + "/1", headers={**owner,"If-Match":first_version}, json={"enabled":False})
+    assert result.status_code == 204, result.text
+    found = []
+    cursor = None
+    while True:
+        params = {"limit":100, **({"after_id":cursor} if cursor is not None else {})}
+        page = client.get(TEAM, params=params)
+        assert page.status_code == 200, page.text
+        rows = page.json()["staff"]
+        found.extend(row["staff_id"] for row in rows)
+        cursor = page.json()["next_after_id"]
+        if cursor is None:
+            break
+        assert len(rows) == 100 and cursor == rows[-1]["staff_id"]
+        assert len(found) <= 203
+    assert found == [1, 2, *range(100,301)]
+    member = rows[-1]
+    assert client.patch(TEAM + "/300", headers={**owner,"If-Match":member["version"]},
+                        json={"enabled":True}).status_code == 204
+    assert client.get(TEAM + "?after_id=299").json()["staff"][0]["enabled"] is True
+    assert client.get(TEAM + "?limit=101").status_code == 422
+    signed(client, staff_credentials[0])
+    assert "move_version" not in appointment(client, id)

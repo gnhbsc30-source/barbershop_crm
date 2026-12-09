@@ -7,14 +7,27 @@ import type {ResourceId} from './transport';
 
 type Member = {staff_id: ResourceId; staff_name: string; enabled: boolean; version: string};
 type Move = {notice_id: ResourceId; staff_name: string; previous_start: string; new_start: string};
-type Team = {staff: Member[]; moves: Move[]};
+type Team = {staff: Member[]; moves: Move[]; next_after_id: ResourceId | null};
+type Change = {id: ResourceId; wanted: boolean; acknowledged: boolean; state: 'verifying' | 'uncertain' | 'observed'};
+
+function permissionMessage(change: Change | undefined, data: Team | undefined) {
+  if (!change || change.state === 'verifying') return '';
+  const member = data?.staff.find(row => row.staff_id === change.id);
+  if (!member) return 'הספר כבר לא מופיע בעמוד הזה. רעננו את הצוות.';
+  if (change.state === 'uncertain') return 'לא התקבל אישור לשמירה. מוצג המצב האחרון שקיבלנו מהשרת. נבדוק שוב אוטומטית.';
+  if (change.acknowledged && member.enabled === change.wanted) return 'ההרשאה עודכנה.';
+  return `ההרשאה של ${member.staff_name} ${member.enabled ? 'פעילה' : 'כבויה'} כעת.`;
+}
 
 export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: string; onSessionLost: () => void}) {
   const [data, setData] = useState<Team>();
   const [readError, setReadError] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [intent, setIntent] = useState<{id: ResourceId; enabled: boolean; ack: boolean}>();
-  const [status, setStatus] = useState('');
+  const [change, setChange] = useState<Change>();
+  const [cursors, setCursors] = useState<Array<ResourceId | null>>([null]);
+  const after = cursors.at(-1);
+  const verifying = change?.state === 'verifying';
+  const status = readError ? '' : permissionMessage(change, data);
   const {act, busy} = useOwnerAction();
 
   useEffect(() => {
@@ -24,17 +37,20 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
       if (active || document.visibilityState === 'hidden') return;
       const controller = new AbortController();
       active = controller;
-      ownerRequest<Team>(slug, '/staff-permissions', controller.signal).then(({value}) => {
+      const path = '/staff-permissions' + (after ? '?' + new URLSearchParams({after_id: after}) : '');
+      ownerRequest<Team>(slug, path, controller.signal).then(({value}) => {
         if (controller.signal.aborted) return;
         setData(value);
         setReadError(false);
-        if (intent) {
-          const current = value.staff.find(member => member.staff_id === intent.id);
-          setStatus(current?.enabled === intent.enabled
-            ? (intent.ack ? 'ההרשאה עודכנה.' : 'מצב ההרשאה אומת מול השרת.')
-            : 'השינוי לא בתוקף. מצב ההרשאה הנוכחי מוצג כאן.');
-          setIntent(undefined);
-        }
+        setChange(current => {
+          if (!current || current.state === 'observed') return current;
+          const member = value.staff.find(row => row.staff_id === current.id);
+          if (member?.enabled === current.wanted || current.acknowledged || !member) {
+            return {...current, state:'observed'};
+          }
+          if (current.state === 'uncertain') return current;
+          return {...current, state:'uncertain'};
+        });
       }).catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && failure.status === 401) onSessionLost();
@@ -49,13 +65,13 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
       clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [slug, onSessionLost, refresh, busy, intent]);
+  }, [slug, onSessionLost, refresh, busy, after]);
 
-  function change(member: Member) {
-    if (readError || intent || busy) return;
+  function flip(member: Member) {
+    if (readError || verifying || busy) return;
     const enabled = !member.enabled;
     void act(async signal => {
-      setStatus('');
+      setChange(undefined);
       let ack = false;
       try {
         await ownerRequest(slug, '/staff-permissions/' + member.staff_id, signal,
@@ -68,8 +84,16 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
           return;
         }
       }
-      if (!signal.aborted) setIntent({id:member.staff_id, enabled, ack});
+      if (!signal.aborted) setChange({id:member.staff_id, wanted:enabled, acknowledged:ack, state:'verifying'});
     });
+  }
+
+  function page(next: Array<ResourceId | null>) {
+    if (busy || verifying) return;
+    setChange(undefined);
+    setData(undefined);
+    setReadError(false);
+    setCursors(next);
   }
 
   return <section className="owner-panel">
@@ -78,16 +102,25 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
     {readError && <><p role="alert">לא ניתן לאמת את ההרשאות כרגע.</p>
       <button type="button" onClick={() => setRefresh(n => n + 1)}>רענון ההרשאות</button></>}
     {!data && !readError && <p role="status">טוענים את הצוות…</p>}
-    {data && !data.staff.length && <p>אין ספרים עם חשבון פעיל בסביבת הפיתוח.</p>}
+    {data && !data.staff.length && <p>{after ? 'אין ספרים בעמוד הזה.' : 'אין ספרים עם חשבון פעיל בסביבת הפיתוח.'}</p>}
     {data && <ul className="team-permissions" role="list">{data.staff.map(member =>
       <li key={member.staff_id}>
         <strong><bdi>{member.staff_name}</bdi></strong>
         <label><input type="checkbox" checked={member.enabled}
           aria-label={`אפשר להזיז תורים: ${member.staff_name}`}
-          disabled={busy || readError || Boolean(intent)} onChange={() => change(member)}/> אפשר להזיז תורים</label>
+          disabled={busy || readError || verifying} onChange={() => flip(member)}/> אפשר להזיז תורים</label>
         <span>{member.enabled ? 'הרשאת הזזה פעילה' : 'צפייה בלבד'}</span>
       </li>)}</ul>}
-    <p role="status">{busy || intent ? 'בודקים את מצב ההרשאה בשרת…' : status}</p>
+    {(cursors.length > 1 || data?.next_after_id) && <div className="owner-controls" aria-label="עמודי צוות">
+      <button type="button" disabled={cursors.length <= 1 || busy || verifying}
+        onClick={() => page(cursors.slice(0, -1))}>עמוד קודם</button>
+      <span>עמוד {cursors.length}</span>
+      <button type="button" disabled={!data?.next_after_id || busy || verifying || readError}
+        onClick={() => {if (data?.next_after_id) page([...cursors, data.next_after_id]);}}>עמוד הבא</button>
+    </div>}
+    <p role="status">{busy || (verifying && !readError) ? 'בודקים את מצב ההרשאה בשרת…' : status}</p>
+    {change?.state === 'uncertain' && !readError &&
+      <button type="button" disabled={busy} onClick={() => setRefresh(n => n + 1)}>בדיקת מצב ההרשאה עכשיו</button>}
     <h3>הזזות אחרונות שביצע הצוות</h3>
     {data && (data.moves.length ? <ol>{data.moves.map(move =>
       <li key={move.notice_id}><bdi>{move.staff_name}</bdi> שינה תור מ{labelDay(move.previous_start.slice(0, 10))}

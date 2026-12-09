@@ -25,18 +25,30 @@ def grant_generation(connection, business_id, staff_id, user_id):
     return result["generation"] if result else None
 
 
-def list_members(connection, business_id):
+def _member_query(connection, business_id, where, params, limit):
+    # where is a fixed predicate chosen by the two internal callers; all
+    # variable inputs are SQL parameters.
     stored = _exists(connection, "staff_move_grants")
     join = ("LEFT JOIN staff_move_grants g ON g.business_id=s.business_id AND g.staff_id=s.id AND g.user_id=u.id"
             if stored else "")
     enabled = "COALESCE(g.enabled, 0)" if stored else "0"
     generation = "COALESCE(g.generation, 0)" if stored else "0"
     return connection.execute(
-        f"""SELECT s.id AS staff_id, s.name AS staff_name, u.id AS user_id, {enabled} AS enabled, {generation} AS generation
+        f"""SELECT s.id AS staff_id, s.name AS staff_name, u.id AS user_id,
+                   {enabled} AS enabled, {generation} AS generation
             FROM staff s JOIN users u ON u.business_id=s.business_id AND u.id=s.user_id
             {join}
             WHERE s.business_id=? AND s.is_active=1 AND u.role='STAFF' AND u.is_active=1
-            ORDER BY s.id LIMIT 201""", (business_id,)).fetchall()
+            {where}
+            ORDER BY s.id LIMIT ?""", (business_id, *params, limit))
+
+
+def list_members(connection, business_id, *, after, limit):
+    return _member_query(connection, business_id, "AND s.id > ?", (after,), limit).fetchall()
+
+
+def find_member(connection, business_id, staff_id):
+    return _member_query(connection, business_id, "AND s.id = ?", (staff_id,), 1).fetchone()
 
 
 def set_grant(connection, business_id, staff_id, user_id, enabled):

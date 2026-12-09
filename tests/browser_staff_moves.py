@@ -101,3 +101,116 @@ def test_owner_grant_and_staff_confirm_or_revocation(demo, revoked):
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         finally:
             browser.close()
+
+
+def test_interrupted_grant_reconciles_late_commit_and_later_revoke(demo):
+    from playwright.sync_api import expect, sync_playwright
+
+    client, _, owner_code, _ = demo
+    at = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+    app.state.auth_sessions = InMemorySessionStore(lambda: at)
+    endpoint = "/api/v1/owner/staff-permissions"
+    delayed = {}
+
+    def relay(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if url.netloc != "127.0.0.1:8000":
+            route.abort()
+            return
+        if req.method == "PATCH" and url.path.startswith(endpoint):
+            delayed.update(path=url.path, headers=req.all_headers(), body=req.post_data_buffer)
+            route.abort()
+            return
+        response = client.request(req.method, url.path + ("?" + url.query if url.query else ""),
+                                  headers=req.all_headers(), content=req.post_data_buffer, follow_redirects=False)
+        client.cookies.clear()
+        route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = browser.new_page(viewport={"width":320, "height":800})
+            page.clock.install(time=at)
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/demo/owner/team")
+            page.get_by_label("קוד גישה").fill(owner_code)
+            page.get_by_role("button", name="כניסה", exact=True).click()
+            toggle = page.get_by_role("checkbox", name="אפשר להזיז תורים:", exact=False)
+            expect(toggle).not_to_be_checked()
+            toggle.click()
+            status = page.get_by_role("status")
+            expect(status).to_contain_text("לא התקבל אישור לשמירה")
+            expect(toggle).not_to_be_checked()
+
+            # The first authoritative GET returned before the interrupted write committed.
+            assert client.patch(delayed["path"], headers=delayed["headers"], content=delayed["body"]).status_code == 204
+            client.cookies.clear()
+            page.clock.fast_forward(31_000)
+            expect(toggle).to_be_checked()
+            expect(status).to_have_text("ההרשאה של Synthetic Barber A פעילה כעת.")
+            assert page.get_by_text("השינוי לא בתוקף", exact=False).count() == 0
+
+            view = client.get(endpoint, headers=delayed["headers"]).json()
+            member, = view["staff"]
+            assert client.patch(delayed["path"], headers={**delayed["headers"],"if-match":member["version"]},
+                                content='{"enabled":false}').status_code == 204
+            client.cookies.clear()
+            page.clock.fast_forward(31_000)
+            expect(toggle).not_to_be_checked()
+            expect(status).to_have_text("ההרשאה של Synthetic Barber A כבויה כעת.")
+        finally:
+            browser.close()
+
+
+def test_owner_can_reach_and_revoke_permission_on_later_team_page(demo):
+    from contextlib import closing
+    from playwright.sync_api import expect, sync_playwright
+    from app.db import database
+
+    client, path, owner_code, _ = demo
+    at = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+    app.state.auth_sessions = InMemorySessionStore(lambda: at)
+    with closing(database.open_development_database(path)) as db, database.transaction(db):
+        db.executemany("INSERT INTO users(id,business_id,username,password_hash,role) VALUES(?,1,?,'unused','STAFF')",
+                       ((n, f"page-{n}") for n in range(100,151)))
+        db.executemany("INSERT INTO staff(id,business_id,user_id,name) VALUES(?,1,?,?)",
+                       ((n,n,f"Page Barber {n}") for n in range(100,151)))
+
+    def relay(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if url.netloc != "127.0.0.1:8000":
+            route.abort()
+            return
+        response = client.request(req.method, url.path + ("?" + url.query if url.query else ""),
+                                  headers=req.all_headers(), content=req.post_data_buffer, follow_redirects=False)
+        client.cookies.clear()
+        route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = browser.new_page(viewport={"width":320, "height":800})
+            page.clock.install(time=at)
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/demo/owner/team")
+            page.get_by_label("קוד גישה").fill(owner_code)
+            page.get_by_role("button", name="כניסה", exact=True).click()
+            toggle = page.get_by_role("checkbox", name="אפשר להזיז תורים: Page Barber 150", exact=True)
+            expect(toggle).to_have_count(0)
+            page.get_by_role("button", name="עמוד הבא").press("Enter")
+            expect(toggle).to_be_enabled()
+            toggle.press("Space")
+            expect(toggle).to_be_checked()
+            expect(toggle).to_be_enabled()
+            page.get_by_role("button", name="עמוד קודם").click()
+            expect(toggle).to_have_count(0)
+            page.get_by_role("button", name="עמוד הבא").click()
+            expect(toggle).to_be_checked()
+            toggle.press("Space")
+            expect(toggle).not_to_be_checked()
+            expect(page.get_by_text("ההרשאה עודכנה.", exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        finally:
+            browser.close()
