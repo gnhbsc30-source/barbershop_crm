@@ -3,6 +3,7 @@ import {api, ApiError} from './api';
 import {labelDay, shiftDay, timeOf, validDay} from './owner-date';
 import {statuses} from './owner-common';
 import {mergeStaffCalendarPage} from './staff-calendar-page';
+import {StaffMove} from './staff-move';
 import type {ResourceId} from './transport';
 
 type Entry = {
@@ -12,11 +13,14 @@ type Entry = {
   end_datetime: string;
   status: keyof typeof statuses;
   service_names: string[];
+  move_version?: string;
 };
 type Page = {appointments: Entry[]; next_cursor: string | null};
 
-export function StaffCalendar({slug, today, onSessionLost}: {slug: string; today: string; onSessionLost: () => void}) {
+export function StaffCalendar({slug, today, csrf, onSessionLost}: {slug: string; today: string; csrf: string; onSessionLost: () => void}) {
   const [day, setDay] = useState(today);
+  const [editing, setEditing] = useState<(Entry & {move_version: string})>();
+  const [moveStatus, setMoveStatus] = useState('');
   const [page, setPage] = useState<Page>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -81,7 +85,20 @@ export function StaffCalendar({slug, today, onSessionLost}: {slug: string; today
 
   return <section className="owner-panel">
     <h2 ref={heading} tabIndex={-1}>היומן שלי</h2>
-    <p>התורים שלך בלבד, לקריאה בלבד.</p>
+    <p>התורים שלך בלבד.</p>
+    {moveStatus && <p role="status">{moveStatus}</p>}
+    {editing && <StaffMove slug={slug} csrf={csrf} today={today} appointment={editing} onSessionLost={onSessionLost}
+      close={() => {
+        const id = editing.appointment_id;
+        setEditing(undefined);
+        requestAnimationFrame(() => document.getElementById('staff-move-' + id)?.focus());
+      }} onResult={(message, target) => {
+        setEditing(undefined);
+        setMoveStatus(message);
+        if (target && target !== day) select(target); else {setPage(undefined); load(day);}
+        requestAnimationFrame(() => heading.current?.focus());
+      }}/>}
+    <fieldset className="staff-calendar-controls" disabled={Boolean(editing)}>
     <div className="owner-controls">
       <button type="button" onClick={() => select(shiftDay(day, -1))} disabled={day === '0001-01-01'}>היום הקודם</button>
       <button type="button" onClick={() => select(today)}>היום</button>
@@ -102,9 +119,15 @@ export function StaffCalendar({slug, today, onSessionLost}: {slug: string; today
         <strong><bdi>{entry.customer_name}</bdi></strong>
         <span>{entry.service_names.join(' · ')}</span>
         <small>{statuses[entry.status] ?? 'סטטוס לא ידוע'}</small>
+        {entry.move_version && <button type="button" id={'staff-move-' + entry.appointment_id}
+          onClick={() => {
+            setMoveStatus('');
+            if (entry.move_version) setEditing({...entry, move_version: entry.move_version});
+          }}>הזזת תור<span className="visually-hidden">{' של ' + entry.customer_name}</span></button>}
       </li>)}
     </ol>}
     {page?.next_cursor && <button type="button" ref={moreButton} aria-disabled={loading}
       onClick={() => { if (!loading) load(day, page); }}>{error ? 'לנסות לטעון עוד שוב' : 'תורים נוספים'}</button>}
+    </fieldset>
   </section>;
 }

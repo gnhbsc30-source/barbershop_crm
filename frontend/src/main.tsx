@@ -9,6 +9,7 @@ import {GuestBooking, pendingGuestAttempt} from './guest-booking';
 import type {Staff} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
+import {OwnerTeam} from './owner-team';
 import {StaffCalendar} from './staff-calendar';
 import type {OwnerCalendarView} from './owner-calendar';
 import {OwnerBooking} from './owner-booking';
@@ -338,11 +339,12 @@ function App() {
             <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
             <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
             <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
+            <OwnerLink base={base} target="owner/team" navigate={navigateOwner}>צוות והרשאות</OwnerLink>
             <OwnerLink base={base} target="owner/setup" navigate={navigateOwner}>הגדרות המספרה</OwnerLink>
           </>}
         </nav>
         {session.principal.role === 'STAFF' ?
-          <StaffCalendar key={session.principal.subject} slug={slug} today={ownerToday} onSessionLost={loseSession}/>
+          <StaffCalendar key={session.principal.subject} slug={slug} today={ownerToday} csrf={session.csrf_token} onSessionLost={loseSession}/>
           : booking ? <Customer key={bookingHistoryRevision + ':' + (barberHandle ?? '')} slug={slug}
           barber={barber?.staff} availability={page === 'book/availability' || !!barberRoute?.[2]} navigate={navigate}
           onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
@@ -360,6 +362,7 @@ function App() {
                   navigate('owner/appointments/' + result.appointment_id + '?date=' + result.start_datetime.slice(0, 10));
                 } else navigate('owner/calendar');
               }}/>
+          : page === 'owner/team' ? <OwnerTeam key={ownerRouteRevision} slug={slug} csrf={session.csrf_token} onSessionLost={loseSession}/>
           : page === 'owner/setup' ? <OwnerSetup key={ownerRouteRevision} slug={slug} csrf={session.csrf_token}
             onSessionLost={loseSession} onPublished={name => setBusiness({status:'ready',name})}/>
           : page === 'owner/calendar' ?

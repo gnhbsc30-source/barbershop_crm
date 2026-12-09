@@ -848,14 +848,16 @@ def get_business_settings(
 
 
 def get_owner_appointment_rows(connection, business_id, *, limit=1, appointment_id=None,
-                               start=None, end=None, staff_id=None, after=None):
+                               start=None, end=None, staff_id=None, after=None, include_revision=False, private_detail=True):
     query = """
         SELECT a.id AS appointment_id, a.staff_id, s.name AS staff_name,
                a.customer_id, c.name AS customer_name, a.start_datetime,
                a.end_datetime, a.status
         """
-    if appointment_id is not None:
-        query += ", a.notes, a.updated_at, c.phone AS customer_phone"
+    if appointment_id is not None or include_revision:
+        query += ", a.updated_at"
+    if appointment_id is not None and private_detail:
+        query += ", a.notes, c.phone AS customer_phone"
     query += """
         FROM appointments AS a
         JOIN staff AS s ON s.business_id = a.business_id AND s.id = a.staff_id
@@ -869,12 +871,12 @@ def get_owner_appointment_rows(connection, business_id, *, limit=1, appointment_
     else:
         query += " AND a.start_datetime < ? AND a.end_datetime > ?"
         parameters.extend((end, start))
-        if staff_id is not None:
-            query += " AND a.staff_id = ?"
-            parameters.append(staff_id)
         if after is not None:
             query += " AND (a.start_datetime, a.id) > (?, ?)"
             parameters.extend(after)
+    if staff_id is not None:
+        query += " AND a.staff_id = ?"
+        parameters.append(staff_id)
     query += " ORDER BY a.start_datetime, a.id LIMIT ?"
     return [dict(row) for row in connection.execute(query, [*parameters, limit])]
 
