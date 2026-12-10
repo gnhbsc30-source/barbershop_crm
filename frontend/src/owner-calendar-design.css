@@ -1,0 +1,67 @@
+/* Owner agenda only. The other owner pages and other roles keep their own style. */
+html:has(main > .owner-calendar) { background:#f1f3fa; }
+main:has(> .owner-calendar) {
+  --agenda-ink:#181d2b; --agenda-muted:#4e5970; --agenda-line:#dce1ec;
+  --agenda-accent:#4152d4; --agenda-dark:#191e33; --agenda-card:#fff;
+  color:var(--agenda-ink); font-family:system-ui,-apple-system,Arial,sans-serif;
+  padding:clamp(.7rem,2vw,1.5rem);
+}
+main:has(> .owner-calendar) .site-header {
+  background:#151825; color:white; border:0; border-radius:.85rem;
+  padding:.5rem clamp(.7rem,2vw,1.15rem); gap:.45rem;
+}
+main:has(> .owner-calendar) .site-header h1 { font-size:clamp(1.05rem,2vw,1.35rem); margin:.3rem 0; flex-basis:6rem; }
+main:has(> .owner-calendar) nav { gap:.5rem 1rem; padding:.75rem .15rem; }
+main:has(> .owner-calendar) nav a { display:inline-flex; align-items:center; min-block-size:44px; }
+main:has(> .owner-calendar) a { color:#3042b2; }
+main:has(> .owner-calendar) :focus-visible { outline:3px solid #5262e9; outline-offset:3px; }
+main:has(> .owner-calendar) .site-header :focus-visible, .owner-calendar__next :focus-visible { outline-color:#aeb9ff; }
+main:has(> .owner-calendar) button, .owner-calendar .owner-link-button {
+  border:1px solid #ccd3e1; color:#232c48; background:white; border-radius:.65rem;
+  font-weight:650; padding-inline:.75rem;
+}
+main:has(> .owner-calendar) .site-header button { background:#272b40; border-color:#636d87; color:white; }
+.owner-calendar .owner-link-button { background:var(--agenda-accent); border-color:var(--agenda-accent); color:white; text-decoration:none; }
+.owner-calendar { max-inline-size:none; margin-block-start:.25rem; }
+.owner-calendar > header { margin-block-end:1rem; }
+.owner-calendar .owner-heading h2 { font-size:clamp(1.9rem,5vw,2.8rem); line-height:1.12; }
+.owner-calendar p { color:var(--agenda-muted); }
+.owner-calendar .owner-calendar__eyebrow { color:#3545b7; font-weight:700; }
+.owner-calendar__toolbar, .owner-calendar__results, .owner-calendar__count, .owner-calendar__next {
+  border:1px solid var(--agenda-line); border-radius:.95rem; background:var(--agenda-card);
+  padding:clamp(.7rem,2vw,1.1rem); min-inline-size:0;
+}
+.owner-calendar__toolbar {
+  display:flex; justify-content:space-between; align-items:end; flex-wrap:wrap; gap:.55rem 1rem; margin-block-end:.9rem;
+}
+.owner-calendar__toolbar .owner-controls, .owner-calendar__toolbar .owner-actions { margin:0; }
+.owner-calendar__toolbar .owner-controls { gap:.55rem; min-inline-size:0; }
+.owner-calendar__toolbar input,.owner-calendar__toolbar select {
+  border:1px solid #bdc6db; background:white; border-radius:.55rem; color:var(--agenda-ink); padding-inline:.4rem;
+}
+.owner-calendar__overview {
+  display:grid; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); gap:.8rem; margin-block-end:.9rem;
+}
+.owner-calendar .owner-calendar__next { background:var(--agenda-dark); color:white; border-color:var(--agenda-dark); }
+.owner-calendar__next h3,.owner-calendar__results > h3 { margin:0; }
+.owner-calendar__next h3 { color:#c1cbff; font-size:1rem; }
+.owner-calendar .owner-calendar__next p { color:white; margin:.25rem 0; }
+.owner-calendar .owner-calendar__next a { color:#dbe1ff; }
+.owner-calendar__next-time, .owner-calendar .owner-calendar__count-value { font-size:1.8rem; font-weight:750; line-height:1.2; }
+.owner-calendar__count p { margin:.25rem 0; }
+.owner-calendar__count a, .owner-calendar__next a { display:inline-flex; min-block-size:44px; align-items:center; }
+.owner-calendar__results > h3 { font-size:1.25rem; }
+.owner-calendar__results .owner-agenda li { border-color:var(--agenda-line); align-items:center; }
+.owner-calendar__results .owner-time { padding:0; font-weight:750; color:#25345e; justify-self:start; }
+.owner-calendar__results .owner-state {
+  border-radius:99px; background:#e9edff; color:#283a9a; padding:.18rem .55rem; width:max-content; max-inline-size:100%;
+}
+.owner-calendar__results .owner-state[data-status="COMPLETED"] { background:#e4f2ed; color:#194f3d; }
+.owner-calendar__results .owner-state:is([data-status="CANCELLED"],[data-status="NO_SHOW"]) { background:#fae9ea; color:#843342; }
+.owner-calendar__tools { margin-block-start:1rem; }
+@media (max-width:650px) {
+  .owner-calendar__overview { grid-template-columns:minmax(0,1fr); gap:.55rem; }
+  .owner-calendar__results .owner-agenda li { grid-template-columns:minmax(0,1fr) auto; gap:.2rem .45rem; padding-inline:0; }
+  .owner-calendar__results .owner-agenda li > div { grid-column:1; }
+  .owner-calendar__results .owner-state { grid-column:2; grid-row:1; }
+}
