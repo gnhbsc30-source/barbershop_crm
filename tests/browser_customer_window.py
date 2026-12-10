@@ -1,4 +1,4 @@
-"""Approved customer design on the real guest booking entry point."""
+"""Approved customer design on the guest and signed-in booking entry points."""
 
 from datetime import datetime, timezone
 from os import environ
@@ -90,6 +90,54 @@ def test_customer_design_loads_and_books_at_authoritative_terms(two_businesses, 
         finally:
             chromium.close()
 
+
+
+@pytest.mark.parametrize("width", [320, 1360], ids=["mobile", "desktop"])
+def test_signed_in_booking_keeps_progress_during_staff_and_time_selection(two_businesses, guest_clock, width):
+    from playwright.sync_api import expect, sync_playwright
+
+    _, codes = two_businesses
+    with browser() as client, sync_playwright() as playwright:
+        now = datetime(2027, 1, 4, 7, tzinfo=timezone.utc)
+        app.state.auth_sessions = InMemorySessionStore(lambda: now)
+        chromium = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chromium.new_page(viewport={"width":width, "height":760}, timezone_id="Asia/Jerusalem")
+            page.clock.install(time=now)
+            requests, external = [], []
+            page.route("**/*", _relay(client, requests, external))
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first/book")
+            page.get_by_label("קוד גישה").fill(codes["CUSTOMER"])
+            page.get_by_role("button", name="כניסה", exact=True).click()
+            progress = page.get_by_role("list", name="שלבי קביעת תור")
+            current = progress.locator("[aria-current=step]")
+            expect(current).to_have_text("שירותים")
+            page.get_by_role("checkbox", name="Haircut").check()
+            page.get_by_role("button", name="לבחירת צוות ויום").click()
+            staff = page.get_by_label("איש צוות")
+            expect(staff).to_have_value("")
+            expect(current).to_have_text("ספר ומועד")
+            expect(page.get_by_role("checkbox", name="Haircut")).to_be_checked()
+
+            pending_slots = []
+            page.route("**/available-slots?**", lambda route: pending_slots.append(route))
+            with page.expect_request("**/available-slots?**"):
+                staff.select_option("1")
+            expect(page.get_by_role("status").get_by_text("טוענים…", exact=True)).to_be_visible()
+            expect(current).to_have_text("ספר ומועד")
+            assert len(pending_slots) == 1
+            pending_slots[0].fallback()
+
+            slot = page.get_by_role("radio", name="09:00", exact=True)
+            expect(slot).to_be_visible()
+            expect(current).to_have_text("ספר ומועד")
+            slot.check()
+            page.get_by_role("button", name="לבדיקת מחיר ופרטי תור").click()
+            expect(page.get_by_role("heading", name="בדיקת פרטי התור")).to_be_focused()
+            expect(current).to_have_text("אישור")
+            assert not external
+        finally:
+            chromium.close()
 
 def test_owner_calendar_keeps_non_customer_presentation(two_businesses):
     from playwright.sync_api import expect, sync_playwright

@@ -201,7 +201,10 @@ function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, o
       }
     }
   }
-  if (result.status !== 'ready') return <Status load={result}/>;
+  if (result.status !== 'ready') return <>
+    <BookingProgress step={2} personal={personal}/>
+    <Status load={result}/>
+  </>;
   const busy = checkout.kind === 'quoting' || checkout.kind === 'saving';
   const blocked = checkout.kind === 'uncertain' || checkout.kind === 'conflict';
   const slots = result.data.slots;
@@ -284,11 +287,12 @@ function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy,
   const [date, setDate] = useState(businessToday);
   const [refresh, setRefresh] = useState(0);
   const slots = selected && /^\d{4}-\d{2}-\d{2}$/.test(date) ? slotQuery(date, selected, services) : '';
-  if (staff.status !== 'ready') return <Status load={staff}/>;
+  const progress = <BookingProgress step={2} personal={!!barber}/>;
+  if (staff.status !== 'ready') return <>{progress}<Status load={staff}/></>;
   if (barber && !staff.data.staff.some(member => member.staff_id === barber.staff_id)) {
-    return <p role="status">הספר הזה לא יכול לקבל את שילוב השירותים שנבחר. אפשר לבחור שירותים אחרים.</p>;
+    return <>{progress}<p role="status">הספר הזה לא יכול לקבל את שילוב השירותים שנבחר. אפשר לבחור שירותים אחרים.</p></>;
   }
-  if (!staff.data.staff.length) return <p role="status">אין צוות שמתאים לשילוב השירותים שנבחר.</p>;
+  if (!staff.data.staff.length) return <>{progress}<p role="status">אין צוות שמתאים לשילוב השירותים שנבחר.</p></>;
   return <section aria-labelledby="availability-heading">
     <h2 id="availability-heading">{barber ? 'יום ושעה' : 'צוות ויום'}</h2>
     <div className="filters">
@@ -302,6 +306,7 @@ function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy,
         <input disabled={busy} dir="ltr" type="date" value={date} min={businessToday()} onChange={event => setDate(event.target.value)}/>
       </label>
     </div>
+    {!slots && progress}
     {slots && selected && <>
       <button type="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>רענון שעות</button>
       <Times key={slots + '&refresh=' + refresh} slug={slug} query={slots} date={date} onSessionLost={onSessionLost}
