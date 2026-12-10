@@ -1,3 +1,4 @@
+import {BookingProgress} from './customer-window';
 import {useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {api, ApiError} from './api';
@@ -171,10 +172,11 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
   }
 
   return <section aria-labelledby="guest-title">
+    {!saved && !pending && <BookingProgress step={time && selectedSlots ? 3 : services.length ? 2 : 1} personal/>}
     <h2 id="guest-title">קביעת תור בלי הרשמה{name && <> אצל <bdi>{name}</bdi></>}</h2>
     {error && <p id="guest-checkout-error" role="alert">{error}</p>}
     {saved ? <>
-      <h3 tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
+      <h3 className="customer-window__success" tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
       <p>תאריך ושעה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
       {invitation ? <GuestClaim path={path} invitation={invitation}
         historyUrl={'/b/' + encodeURIComponent(slug) + '/appointments'} onExit={onExit}
@@ -202,7 +204,7 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
           </label>)}
         </fieldset>}
       <label htmlFor="guest-day">תאריך</label>
-      <input id="guest-day" type="date" min={today} value={day}
+      <input id="guest-day" dir="ltr" type="date" min={today} value={day}
         onChange={event => { setTime(''); setFieldError(undefined); setError(''); setSlotError(''); setSchedule(undefined); setDay(event.target.value); }}/>
       {slotError ? <><p role="alert">{slotError}</p><button type="button" onClick={() => setRefresh(x => x+1)}>טעינה מחדש</button></> :
         day && services.length > 0 && (!selectedSlots ? <p role="status">טוענים שעות פנויות…</p> :
@@ -213,7 +215,7 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
             <bdi>{slot.start_datetime.slice(11, 16)}</bdi>
           </button>)}
         </div>)}
-      {time && selectedSlots && <form onSubmit={book}>
+      {time && selectedSlots && <form className="customer-window__review" onSubmit={book}>
         <h3 tabIndex={-1} ref={reviewHeading}>פרטי התור לאישור</h3>
         <p><bdi>{day} · {time.slice(11, 16)}</bdi></p>
         <ul>{selectedSlots.items.map(item => <li key={item.service_id}>{item.service_name}</li>)}</ul>
@@ -228,7 +230,7 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
           autoComplete="tel" value={guestPhone} aria-invalid={fieldError === 'phone'}
           aria-describedby={fieldError === 'phone' ? 'guest-checkout-error' : undefined}
           onChange={event => { setGuestPhone(event.target.value); if (fieldError === 'phone') { setFieldError(undefined); setError(''); } }}/>
-        <button>אישור וקביעת תור</button>
+        <button className="customer-window__primary">אישור וקביעת תור</button>
       </form>}
     </>}
   </section>;

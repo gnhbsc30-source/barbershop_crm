@@ -7,15 +7,15 @@
 
 **Phase:** Local-development MVP for customer, owner and staff, with separate private design prototypes.
 
-**Latest verified main:** PRs #16–#20 added owner setup and first opening, personal staff calendar, individual booking links, guest bookings, and opt-in simulated appointment linking after booking. PR #20 merged as `35ddc71dee58545b13adbca70ae6157b00ea8285`; no production deployment was initiated. The full regression gate is mandatory on main.
+**Latest verified main:** PRs #16–#20 added owner setup, the staff calendar, personal links, anonymous booking and optional simulated post-booking registration. PR #21 added the owner's revocable, per-staff appointment move permission and merged as `56aa3aa8490349d1fafebb62cb947c98bd4e9a11`. The mandatory post-merge GitHub gate passed; no production deployment was initiated.
 
-**Main regression baseline:** **776 server, 13 frontend and 34 Chromium tests passed** for PR #20. The post-merge main gate succeeded.
+**Main regression baseline:** **783 server, 13 frontend and 39 Chromium tests passed** for PR #21, plus TypeScript and the frontend build.
 
-**Current branch scope:** Owner-controlled standing permission, off by default, for each active staff account to move only its own future appointments. This scope remains local/demo identity only. Test and independently review the exact revision before requesting explicit merge approval. Do not deploy.
+**Current branch scope:** Bring the customer-approved "חלון המספרה" presentation to the customer booking views only. Keep the existing API, tenant branding data, guest booking, server-authoritative terms, recovery, and optional post-booking demo registration unchanged. Do not restyle owner or staff views. Independently review the exact revision before requesting explicit merge approval; do not deploy.
 
 **STOP RULE:** At the end of each milestone, summarize the outcome and verification, recommend the next milestone based on the product requirements, and ask the user whether to start. Do not start it until the current milestone is explicitly considered complete and the user agrees to continue.
 
-### Standing staff appointment moves (current development milestone)
+### Standing staff appointment moves (merged through PR #21)
 
 - An authenticated owner can enable or revoke the time-only permission per linked staff account. The staff calendar discloses a conditional move token for its own future BOOKED appointments only when allowed; no phone, prices or notes are added to the staff response.
 - Both the preview and final save check the staff membership, salon, grant and appointment revision. Revocation and a later re-grant invalidate previously issued move tokens. Save checks the standing permission again within the same write transaction, uses existing policy and availability, and preserves barber, customer, status, terms and duration. Appointment and owner audit event commit together.

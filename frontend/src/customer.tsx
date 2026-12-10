@@ -1,3 +1,4 @@
+import {BookingProgress} from './customer-window';
 import {useEffect, useRef, useState} from 'react';
 import {ApiError, customerApi, customerPost} from './api';
 import {resourceId, slotQuery} from './transport';
@@ -200,12 +201,16 @@ function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, o
       }
     }
   }
-  if (result.status !== 'ready') return <Status load={result}/>;
+  if (result.status !== 'ready') return <>
+    <BookingProgress step={2} personal={personal}/>
+    <Status load={result}/>
+  </>;
   const busy = checkout.kind === 'quoting' || checkout.kind === 'saving';
   const blocked = checkout.kind === 'uncertain' || checkout.kind === 'conflict';
   const slots = result.data.slots;
   const alternativeRetry = 'alternativeRetry' in checkout && checkout.alternativeRetry;
   return <>
+    <BookingProgress step={checkout.kind === 'review' || checkout.kind === 'saving' || checkout.kind === 'uncertain' ? 3 : 2} personal={personal}/>
     {!slots.length && <p role="status">אין שעות פנויות לספר הזה ביום שבחרתם.</p>}
     {!!slots.length && <fieldset disabled={busy || blocked}>
       <legend>שעות זמינות</legend>
@@ -224,13 +229,13 @@ function Times({slug, query, date, onSessionLost, csrfToken, onBooked, onBusy, o
       <h3 id="quote-heading" ref={heading} tabIndex={-1}>בדיקת פרטי התור</h3>
       <Summary quote={checkout.quote}/>
       <div className="filters">
-        <button type="button" onClick={() => void run({kind: 'book', review: checkout})}>אישור וקביעת תור</button>
+        <button className="customer-window__primary" type="button" onClick={() => void run({kind: 'book', review: checkout})}>אישור וקביעת תור</button>
         {checkout.alternative && <button type="button" onClick={() => {
           if (checkout.alternative) setCheckout({kind: 'options', results: checkout.alternative.results});
         }}>חזרה לחלופות</button>}
       </div>
     </section> : checkout.kind !== 'options' && !!slots.length && !busy && !blocked &&
-      <button type="button" disabled={!selection} onClick={() => void run({kind: 'search', start: selection, alternatives: false})}>
+      <button className="customer-window__primary" type="button" disabled={!selection} onClick={() => void run({kind: 'search', start: selection, alternatives: false})}>
         לבדיקת מחיר ופרטי תור
       </button>}
     {checkout.kind === 'conflict' && <button type="button" onClick={onRefresh}>הצגת שעות חלופיות</button>}
@@ -282,11 +287,12 @@ function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy,
   const [date, setDate] = useState(businessToday);
   const [refresh, setRefresh] = useState(0);
   const slots = selected && /^\d{4}-\d{2}-\d{2}$/.test(date) ? slotQuery(date, selected, services) : '';
-  if (staff.status !== 'ready') return <Status load={staff}/>;
+  const progress = <BookingProgress step={2} personal={!!barber}/>;
+  if (staff.status !== 'ready') return <>{progress}<Status load={staff}/></>;
   if (barber && !staff.data.staff.some(member => member.staff_id === barber.staff_id)) {
-    return <p role="status">הספר הזה לא יכול לקבל את שילוב השירותים שנבחר. אפשר לבחור שירותים אחרים.</p>;
+    return <>{progress}<p role="status">הספר הזה לא יכול לקבל את שילוב השירותים שנבחר. אפשר לבחור שירותים אחרים.</p></>;
   }
-  if (!staff.data.staff.length) return <p role="status">אין צוות שמתאים לשילוב השירותים שנבחר.</p>;
+  if (!staff.data.staff.length) return <>{progress}<p role="status">אין צוות שמתאים לשילוב השירותים שנבחר.</p></>;
   return <section aria-labelledby="availability-heading">
     <h2 id="availability-heading">{barber ? 'יום ושעה' : 'צוות ויום'}</h2>
     <div className="filters">
@@ -300,6 +306,7 @@ function Availability({slug, services, onSessionLost, csrfToken, onBooked, busy,
         <input disabled={busy} dir="ltr" type="date" value={date} min={businessToday()} onChange={event => setDate(event.target.value)}/>
       </label>
     </div>
+    {!slots && progress}
     {slots && selected && <>
       <button type="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>רענון שעות</button>
       <Times key={slots + '&refresh=' + refresh} slug={slug} query={slots} date={date} onSessionLost={onSessionLost}
@@ -328,13 +335,14 @@ export function Customer({slug, availability, navigate, onSessionLost, csrfToken
     <button type="button" onClick={() => navigate('appointments')}>בדיקה בתורים שלי</button>
   </section>;
   if (booked) return <section className="booking-summary" aria-labelledby="success-heading">
-    <h2 id="success-heading" ref={success} tabIndex={-1}>התור נקבע</h2>
+    <h2 className="customer-window__success" id="success-heading" ref={success} tabIndex={-1}>התור נקבע</h2>
     <Summary quote={booked}/>
     <a href={'/b/' + encodeURIComponent(slug) + '/appointments'}>לכל התורים שלי</a>
   </section>;
   if (catalog.status !== 'ready') return <Status load={catalog}/>;
   if (!catalog.data.services.length) return <p role="status">אין שירותים זמינים להזמנה.</p>;
   return <>
+    {!availability && <BookingProgress step={1} personal={!!barber}/>}
     <h2>{barber ? <>קובעים תור אצל <bdi>{barber.staff_name}</bdi></> : 'בחירת שירותים'}</h2>
     {barber && <button type="button" disabled={busy || uncertain} onClick={() => navigate('book')}>לכל הספרים</button>}
     <fieldset disabled={busy || uncertain}>
@@ -349,7 +357,7 @@ export function Customer({slug, availability, navigate, onSessionLost, csrfToken
         {service.name}
       </label>)}
     </fieldset>
-    {!availability && <button type="button" disabled={!services.length} onClick={() => navigate(root + '/availability')}>
+    {!availability && <button className="customer-window__primary" type="button" disabled={!services.length} onClick={() => navigate(root + '/availability')}>
       {barber ? 'לבחירת יום ושעה' : 'לבחירת צוות ויום'}
     </button>}
     {availability && (services.length

@@ -18,7 +18,9 @@ import {OwnerSetup} from './owner-setup';
 import {OwnerLink} from './owner-navigation';
 import {beginOwnerAttempt, clearOwnerAttempt, OwnerRecovery, ownerAttemptScope, pendingOwnerAttempt} from './owner-recovery';
 import {businessDay, validDay} from './owner-date';
+import {CustomerWindow} from './customer-window';
 import './style.css';
+import './customer-window.css';
 
 type Identity = Session | null | undefined;
 type Business = {status: 'ready'; name: string} | {status: 'missing' | 'error'};
@@ -286,11 +288,8 @@ function App() {
     try { resourceId(detailId); } catch { validDetail = false; }
   }
 
-  return <main>
-    <header className="site-header">
-      <h1 ref={heading} tabIndex={-1}><bdi>{business?.status === 'ready' ? business.name : 'מספרה'}</bdi></h1>
-      {session && <button type="button" disabled={busy} onClick={logout}>יציאה</button>}
-    </header>
+  const customerWindow = booking && (!session || session.principal.role === 'CUSTOMER');
+  const content = <>
     {error && <p role="alert">{error}</p>}
     {!business ? <p role="status">טוענים את פרטי המספרה…</p>
       : business.status === 'missing' ? <p role="alert">המספרה לא נמצאה.</p>
@@ -312,7 +311,7 @@ function App() {
           }}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
-        {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}
+        {barberHandle && barber?.staff && <button className="customer-window__primary" type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}
         <h2>כניסה לסביבת פיתוח</h2>
         {barber?.staff && <p>קביעת תור אצל <bdi>{barber.staff.staff_name}</bdi></p>}
         <label htmlFor="access-code">קוד גישה</label>
@@ -397,6 +396,13 @@ function App() {
             <p>המסך ייפתח לשימוש בשלב הבא של הפיתוח.</p>
           </section>}
       </>}
+  </>;
+  return <main className={customerWindow ? 'customer-window' : undefined}>
+    <header className="site-header">
+      <h1 ref={heading} tabIndex={-1}><bdi>{business?.status === 'ready' ? business.name : 'מספרה'}</bdi></h1>
+      {session && <button type="button" disabled={busy} onClick={logout}>יציאה</button>}
+    </header>
+    {customerWindow ? <CustomerWindow>{content}</CustomerWindow> : content}
   </main>;
 }
 
