@@ -94,3 +94,58 @@ def test_owner_calendar_summary_uses_scoped_agenda_without_claiming_free_slots(t
             expect(page.locator("main:has(> .owner-calendar)")).to_have_count(0)
         finally:
             chrome.close()
+
+
+@pytest.mark.parametrize("trigger", ["refresh_error", "clock_expiry", "focus_left"])
+def test_owner_calendar_focus_when_the_next_appointment_link_disappears(two_businesses, trigger):
+    from playwright.sync_api import expect, sync_playwright
+
+    path, codes = two_businesses
+    now = datetime(2027, 1, 4, 7, 45, tzinfo=timezone.utc)
+    with browser() as client, sync_playwright() as playwright:
+        app.state.auth_sessions = InMemorySessionStore(lambda: now)
+        start = "09:45:10" if trigger == "clock_expiry" else "10:00:00"
+        insert_appointment(path, "2027-01-04T" + start, "2027-01-04T11:00:00")
+        chrome = playwright.chromium.launch(executable_path=environ.get("BARBERSHOP_CHROMIUM_EXECUTABLE"))
+        try:
+            page = chrome.new_page(viewport={"width": 320, "height": 850})
+            page.clock.install(time=now)
+            page.clock.pause_at(now)
+            fail_refresh = False
+
+            def relay(route):
+                req = route.request
+                url = urlsplit(req.url)
+                assert url.netloc == "127.0.0.1:8000"
+                if fail_refresh and url.path == "/api/v1/owner/appointments":
+                    route.fulfill(status=503, json={"error": {"code": "TEMPORARY_FAILURE"}})
+                    return
+                reply = client.request(req.method, url.path + ("?" + url.query if url.query else ""),
+                                       headers=req.all_headers(), content=req.post_data_buffer, follow_redirects=False)
+                client.cookies.clear()
+                route.fulfill(status=reply.status_code, headers=dict(reply.headers), body=reply.content)
+
+            page.route("**/*", relay)
+            page.goto(DEVELOPMENT_ORIGIN + "/b/first/owner/calendar")
+            page.get_by_label("קוד גישה").fill(codes["OWNER"])
+            page.get_by_role("button", name="כניסה", exact=True).click()
+            next_link = page.get_by_role("link", name="לפרטי התור הבא")
+            expect(next_link).to_be_visible()
+            next_link.focus()
+            expect(next_link).to_be_focused()
+            team = page.get_by_label("סינון צוות")
+            if trigger == "focus_left":
+                team.focus()
+            fail_refresh = trigger != "clock_expiry"
+            page.clock.run_for(30_050 if fail_refresh else 15_050)
+            expect(next_link).to_have_count(0)
+            if fail_refresh:
+                expect(page.get_by_role("alert")).to_contain_text("מוצגים התורים מהטעינה האחרונה")
+            else:
+                expect(page.get_by_role("region", name="התור הבא היום")).to_contain_text("לא נקבע תור נוסף")
+            if trigger == "focus_left":
+                expect(team).to_be_focused()
+            else:
+                expect(page.locator(".owner-calendar__results > h3")).to_be_focused()
+        finally:
+            chrome.close()

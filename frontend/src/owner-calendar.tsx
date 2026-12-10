@@ -70,6 +70,26 @@ function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}
   const path = '/appointments?' + query.toString();
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const removedOverviewFocus = useRef<HTMLElement | null>(null);
+  const trackOverviewFocus = useCallback((element: HTMLElement | null) => {
+    if (!element) return;
+    // Ref cleanup runs before React removes the focused DOM. Capture only
+    // this removal, not where the owner was when a pending refresh began.
+    return () => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && element.contains(active)) {
+        removedOverviewFocus.current = active;
+      }
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const removed = removedOverviewFocus.current;
+    removedOverviewFocus.current = null;
+    if (removed && !removed.isConnected && document.activeElement === document.body) {
+      heading.current?.focus();
+    }
+  });
+
   const focus = useRef<{element: HTMLElement; row?: string} | null>(null);
   const captureFocus = useCallback(() => {
     const node = document.activeElement;
@@ -120,14 +140,16 @@ function CalendarResults({slug, base, navigate, date, end, staff, onSessionLost}
   const nextBooked = ordered.find(item => item.status === 'BOOKED' &&
     item.start_datetime.slice(0, 10) === date && item.start_datetime >= now);
   return <>
-    {daily && pages.length > 0 && !freshnessError && <div className="owner-calendar__overview">
+    {daily && pages.length > 0 && !freshnessError && <div className="owner-calendar__overview" ref={trackOverviewFocus}>
       <section className="owner-calendar__next" aria-labelledby="owner-next-title">
         <h3 id="owner-next-title">{date === now.slice(0, 10) ? 'התור הבא היום' : 'התור הבא ביום שנבחר'}</h3>
         {nextBooked ? <>
           <p className="owner-calendar__next-time"><bdi dir="ltr">{timeOf(nextBooked.start_datetime)}</bdi></p>
           <p><bdi>{nextBooked.customer_name + ' · ' + nextBooked.staff_name}</bdi></p>
-          <OwnerLink base={base} target={'owner/appointments/' + nextBooked.appointment_id + '?date=' + date}
-            navigate={navigate}>לפרטי התור הבא</OwnerLink>
+          <span key={nextBooked.appointment_id} ref={trackOverviewFocus}>
+            <OwnerLink base={base} target={'owner/appointments/' + nextBooked.appointment_id + '?date=' + date}
+              navigate={navigate}>לפרטי התור הבא</OwnerLink>
+          </span>
         </> : <p>{tail?.next_cursor ? 'טענו תורים נוספים כדי לבדוק מה התור הבא.' : 'לא נקבע תור נוסף ביום הזה.'}</p>}
       </section>
       <section className="owner-calendar__count" aria-label="סיכום היומן">
