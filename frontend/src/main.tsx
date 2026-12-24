@@ -9,6 +9,7 @@ import {GuestBooking, pendingGuestAttempt} from './guest-booking';
 import type {Staff} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
+import {StaffJoin} from './staff-invite';
 import {OwnerTeam} from './owner-team';
 import {StaffCalendar} from './staff-calendar';
 import type {OwnerCalendarView} from './owner-calendar';
@@ -19,6 +20,7 @@ import {OwnerLink} from './owner-navigation';
 import {beginOwnerAttempt, clearOwnerAttempt, OwnerRecovery, ownerAttemptScope, pendingOwnerAttempt} from './owner-recovery';
 import {businessDay, validDay} from './owner-date';
 import './style.css';
+import {FirstOwner} from './first-owner';
 
 type Identity = Session | null | undefined;
 type Business = {status: 'ready'; name: string} | {status: 'missing' | 'error'};
@@ -28,6 +30,7 @@ function App() {
   const [session, setSession] = useState<Identity>(undefined);
   const [business, setBusiness] = useState<Business>();
   const [tenant, setTenant] = useState<Tenant>();
+  const [staffCode, setStaffCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [retryDelay, setRetryDelay] = useState(0);
@@ -58,6 +61,7 @@ function App() {
   const bookingGuard = useRef<string | null>(null);
   const needsBookingCheck = !!session && bookingGuard.current === session.csrf_token;
   const loseSession = useCallback(() => {
+    setStaffCode('');
     ownerCalendarView.current = undefined;
     ownerAttemptInFlight.current = undefined;
     setLogoutPending(false);
@@ -230,6 +234,7 @@ function App() {
 
   async function logout() {
     if (!session || actionPending.current) return;
+    setStaffCode('');
     bookingGuard.current = null;
     setGuestOpen(undefined);
     ownerAttemptInFlight.current = undefined;
@@ -288,9 +293,11 @@ function App() {
 
   return <main>
     <header className="site-header">
+      <FirstOwnerEntry/>
       <h1 ref={heading} tabIndex={-1}><bdi>{business?.status === 'ready' ? business.name : 'מספרה'}</bdi></h1>
       {session && <button type="button" disabled={busy} onClick={logout}>יציאה</button>}
     </header>
+    {staffCode && <label>קוד גישה לדמו — שמרו לכניסה חוזרת<textarea readOnly dir="ltr" value={staffCode}/></label>}
     {error && <p role="alert">{error}</p>}
     {!business ? <p role="status">טוענים את פרטי המספרה…</p>
       : business.status === 'missing' ? <p role="alert">המספרה לא נמצאה.</p>
@@ -310,6 +317,7 @@ function App() {
             sessionChannel.current?.postMessage('changed');
             restore(true);
           }}/>
+      : page === 'staff/join' ? <StaffJoin slug={slug} onAccepted={value => {setSession(value); sessionChannel.current?.postMessage('changed'); navigate('staff/calendar');}} onCode={setStaffCode}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
         {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}
@@ -400,4 +408,10 @@ function App() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(window.location.pathname === '/first-owner' ? <FirstOwner /> : <App />);
+
+function FirstOwnerEntry() {
+  const [enabled,setEnabled] = useState(false);
+  useEffect(()=>{api('/first-owner/enabled').then(()=>setEnabled(true),()=>{});},[]);
+  return enabled ? <a href="/first-owner">כניסת בעלים בדמו</a> : null;
+}

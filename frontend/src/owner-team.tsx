@@ -1,4 +1,5 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {OwnerInvites} from './staff-invite';
 import {ApiError} from './api';
 import {ownerRequest} from './owner-api';
 import {useOwnerAction} from './owner-common';
@@ -109,6 +110,7 @@ export function OwnerTeam({slug, csrf, onSessionLost}: {slug: string; csrf: stri
 
   return <section className="owner-panel">
     <h2>צוות והרשאות</h2>
+    <OwnerInvites slug={slug} csrf={csrf}/>
     <p>ברירת המחדל היא צפייה בלבד. הרשאת הזזה מאפשרת לספר לשנות תאריך ושעה בתורים העתידיים שלו בלבד.</p>
     <h3 ref={rosterHeading} tabIndex={-1}>רשימת הצוות, עמוד {cursors.length}</h3>
     {readError && <><p role="alert">לא ניתן לאמת את ההרשאות כרגע.</p>

@@ -1,3 +1,4 @@
+import {OwnerCard} from './first-owner';
 import {useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {ApiError} from './api';
@@ -57,6 +58,7 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
 }) {
   const [setup, setSetup] = useState<Setup>();
   const [value, setValue] = useState<Configuration>();
+  const [cardBusy, setCardBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -84,7 +86,7 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
   };
 
   async function write(action: 'draft' | 'publish') {
-    if (!setup || !value || operation.current) return;
+    if (!setup || !value || operation.current || cardBusy) return;
     if (action === 'publish' && (!confirm || dirty || setup.revision === 0)) return;
     if (action === 'draft' && value.services.some(row => !Number.isSafeInteger(row.cents))) {
       setError({code:'INVALID_REQUEST',conflicts:[]}); return;
@@ -108,12 +110,13 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
   }
   return <section className="owner-setup owner-panel">
     <h2>הגדרות המספרה</h2>
+    <OwnerCard csrf={csrf} dirty={dirty} blocked={dirty || busy || !setup} onBusy={setCardBusy} onSaved={() => window.location.reload()}/>
     {error && <SetupNotice error={error}/>}
     {notice && <p role="status">{notice}</p>}
     {!value || !setup ? !error && <p role="status">טוענים הגדרות…</p> : <>
       <p>{setup.open ? 'קבלת תורים פתוחה. שינויים בטיוטה אינם משנים את הזמינות עד להפעלה.' : 'המספרה עדיין לא פתוחה לקבלת תורים.'}</p>
       <form onSubmit={(event: FormEvent) => {event.preventDefault(); void write('draft');}}>
-        <fieldset disabled={busy}><legend>הקמה וניהול</legend>
+        <fieldset disabled={busy || cardBusy}><legend>הקמה וניהול</legend>
           <label>שם המספרה <input value={value.name} maxLength={120} onChange={e => change({...value,name:e.target.value})}/></label>
           <label>טלפון המספרה <input value={value.phone} dir="ltr" type="tel" maxLength={24} onChange={e => change({...value,phone:e.target.value})}/></label>
           <Spans title="שעות העסק" weekly value={value.hours} onChange={hours => change({...value,hours})}/>
@@ -182,7 +185,7 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
           <button type="submit">שמירת טיוטה</button>
         </fieldset>
       </form>
-      <fieldset disabled={busy || dirty || setup.revision === 0}><legend>הפעלת ההגדרות</legend>
+      <fieldset disabled={busy || cardBusy || dirty || setup.revision === 0}><legend>הפעלת ההגדרות</legend>
         {dirty && <p>כדי להפעיל, שמרו קודם את הטיוטה.</p>}
         <label><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)}/> אני מאשר להפעיל את ההגדרות להזמנות</label>
         <button type="button" disabled={!confirm} onClick={() => void write('publish')}>{setup.open ? 'הפעלת שינויים' : 'פתיחת הזמנות'}</button>

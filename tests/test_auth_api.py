@@ -414,7 +414,13 @@ def test_only_approved_routes_and_no_cors(client):
     guest = "/api/v1/public/businesses/{slug}/barbers/{handle}/guest"
     guest_methods = {"services": "get", "slots": "get", "booking": "post", "resolve": "post",
                      "claim/challenge": "post", "claim/signup": "post", "claim/account": "post"}
+    # Approved synthetic join routes retain exact method allowlisting.
     new_staff_methods = {
+        "/api/v1/owner/staff-invites": "get",
+        "/api/v1/owner/staff-invites/{staff_id}": "post",
+        "/api/v1/owner/staff-invites/{staff_id}/revoke": "post",
+        "/api/v1/public/businesses/{slug}/staff-invite": "post",
+        "/api/v1/public/businesses/{slug}/staff-invite/accept": "post",
         "/api/v1/owner/staff-permissions": "get",
         "/api/v1/owner/staff-permissions/{staff_id}": "patch",
         "/api/v1/staff/appointments/{appointment_id}/move-slots": "get",
