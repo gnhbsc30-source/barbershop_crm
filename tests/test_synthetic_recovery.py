@@ -62,6 +62,10 @@ def scenario(tmp_path):
         opened = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
                              json={'revision': result.json()['revision'], 'confirm': True})
         assert opened.status_code == 200, opened.text
+        assert opened.json()['open'] is False
+        opened = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
+                             json={'revision': opened.json()['revision'], 'action': 'open', 'confirm': True})
+        assert opened.status_code == 200, opened.text
         service = int(opened.json()['configuration']['services'][0]['key'])
         staff = int(opened.json()['configuration']['staff'][0]['key'])
         invite = client.post(f'/api/v1/owner/staff-invites/{staff}', headers=owner_headers)

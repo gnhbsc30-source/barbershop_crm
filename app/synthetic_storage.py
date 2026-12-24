@@ -99,6 +99,7 @@ def _expected_schema():
         groups = []
         for ensure in (
             lambda db: db.execute(owner_setup.CREATE),
+            lambda db: db.execute(owner_setup.CREATE_GATE),
             staff_invites.ensure, staff_moves.ensure_tables, guest_claims.ensure,
             database.ensure_guest_booking_attempts, database.ensure_owner_booking_attempts,
             database.ensure_customer_cancellations, database.ensure_customer_reschedules,

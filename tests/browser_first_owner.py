@@ -78,6 +78,10 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                 page.reload()
                 expect(page.get_by_label('שם המספרה',exact=True)).to_have_value('מספרת דמו חדשה')
                 page.get_by_label('אני מאשר להפעיל את ההגדרות להזמנות').check()
+                page.get_by_role('button', name='החלת הגדרות ללא פתיחה', exact=True).click()
+                expect(page.get_by_role('status')).to_contain_text('הקישור נשאר סגור')
+                page.reload()
+                page.get_by_label('בדקתי ידנית', exact=False).check()
                 page.get_by_role('button',name='פתיחת הזמנות',exact=True).click()
                 expect(page.get_by_role('status')).to_contain_text('הזמנת תורים פתוחה')
                 with closing(database.open_development_database(app.state.auth_database_path)) as db:

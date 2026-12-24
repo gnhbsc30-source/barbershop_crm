@@ -180,3 +180,22 @@ def test_setup_policy_and_overrides_match_customer_terms(client, http_data, monk
                               staff_selection={"type":"SPECIFIC","staff_id":staff_id})
         quote = preview(client,h,request)["requested_availability"]["quote"]
         assert (quote["total_price"],quote["total_duration_minutes"]) == expected
+
+
+def test_reopen_checks_current_availability_and_preserves_revision_on_failure(client, http_data, monkeypatch):
+    monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda _: True)
+    headers = sign_in(client, http_data[2]["OWNER"])
+    config = make_ready(client, headers)
+    saved = client.patch(OWNER, headers=headers, json={"revision": 0, "configuration": config}).json()
+    endpoint = OWNER + "/publish"
+    live = client.post(endpoint, headers=headers, json={"revision": saved["revision"], "confirm": True}).json()
+    assert live["open"]
+    paused = client.post(endpoint, headers=headers, json={
+        "revision": live["revision"], "confirm": True, "action": "pause"}).json()
+    assert not paused["open"]
+    execute(http_data[0], """INSERT INTO schedule_blocks(business_id,start_datetime,end_datetime)
+                              VALUES(1,'2000-01-01T00:00:00','2099-01-01T00:00:00')""")
+    denied = client.post(endpoint, headers=headers, json={
+        "revision": paused["revision"], "confirm": True, "action": "open"})
+    assert denied.status_code == 409 and denied.json()["error"]["code"] == "SETUP_NO_BOOKABLE_TIME"
+    assert client.get(OWNER, headers=headers).json() == paused

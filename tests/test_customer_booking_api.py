@@ -849,3 +849,32 @@ def test_numeric_blob_price_is_rejected_without_coercion(client, http_data, book
     assert response.status_code == 503
     assert response.json() == {"error": {"code": "BOOKING_CONFIGURATION_INVALID"}}
     assert counts(http_data[0]) == (0, 0)
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_pause_between_preflight_and_booking_transaction(client, http_data, booking_customer, monkeypatch, selected):
+    from app.services.owner_setup import OwnerSetup, Publish
+
+    headers, _ = booking_customer
+    if selected:
+        occupy(http_data)
+        found = preview(client, headers, search_body(include_alternatives=True))["alternatives"]
+        option = found["options"][0]
+        url = ROOT + f"/booking-searches/{found['search_id']}/selection"
+        body = {"option_id": option["option_id"], "confirmation": confirmation(option)}
+    else:
+        url = ROOT + "/appointments"
+        body = {**search_body(), "confirmation": confirmation(preview(client, headers)["requested_availability"]["quote"])}
+    before = counts(http_data[0])
+
+    def pause_then_begin(connection):
+        with closing(database.open_development_database(http_data[0])) as owner:
+            result = OwnerSetup(owner, 1, None).publish(Publish(action="pause", revision=0, confirm=True))
+            assert not result["open"]
+        return database.transaction(connection)
+
+    monkeypatch.setattr(appointments, "transaction", pause_then_begin)
+    response = client.post(url, json=body, headers=headers)
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "CUSTOMER_BOOKING_NOT_OPEN"
+    assert counts(http_data[0]) == before

@@ -251,8 +251,10 @@ class AppointmentService:
         self,
         connection: Any,
         now_provider: Callable[[], datetime] | None = None,
+        *, check_booking: Callable[[], None] | None = None,
     ):
         self.connection = connection
+        self._check_booking = check_booking
         self._now_provider = now_provider or datetime.now
 
     def book(
@@ -305,6 +307,8 @@ class AppointmentService:
         )
 
         with transaction(self.connection):
+            if self._check_booking:
+                self._check_booking()
             return self._book_in_transaction(
                 business_id=business_id, customer_id=customer_id, staff_id=staff_id,
                 start_datetime=start_datetime, service_ids=service_ids, notes=notes,

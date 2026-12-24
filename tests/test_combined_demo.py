@@ -38,6 +38,10 @@ def test_manager_join_booking_shared_identity(guest_clock):
             assert client.post('/api/v1/owner/setup/publish',headers=headers,json={'revision':saved['revision'],'confirm':False}).status_code == 409
             opened=client.post('/api/v1/owner/setup/publish',headers=headers,json={'revision':saved['revision'],'confirm':True})
             assert opened.status_code == 200,opened.text
+            assert opened.json()['open'] is False
+            opened = client.post('/api/v1/owner/setup/publish', headers=headers,
+                                 json={'revision': opened.json()['revision'], 'action': 'open', 'confirm': True})
+            assert opened.status_code == 200, opened.text
             assert opened.json()['open']
             card=int(opened.json()['configuration']['staff'][0]['key'])
             root=f'/api/v1/public/businesses/{slug}/barbers/{card}/guest'
@@ -193,6 +197,10 @@ def test_synthetic_storage_survives_launcher_restart(tmp_path, monkeypatch, gues
             response = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
                                    json={'revision': salon['revision'], 'confirm': True})
             assert response.status_code == 200, response.text
+            assert response.json()['open'] is False
+            response = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
+                                   json={'revision': response.json()['revision'], 'action': 'open', 'confirm': True})
+            assert response.status_code == 200, response.text
             published = client.get('/api/v1/owner/setup').json()
             assert published['open'] is True
             barber = int(published['configuration']['staff'][0]['key'])
@@ -313,3 +321,80 @@ def test_launcher_refuses_ambiguous_storage(tmp_path, monkeypatch, capsys, probl
         first_owner_demo.main(args)
     assert 'Synthetic storage refused' in capsys.readouterr().err
     assert contents() == before
+
+
+def test_internal_bookings_and_moves_before_opening_and_during_pause(guest_clock):
+    from test_owner_appointments_api import booking_body, move
+
+    app, directory, origin = create_demo(test_port=18776)
+    with directory, TestClient(app, base_url=origin, client=('127.0.0.1', 12345)) as client:
+        public = {'Origin': origin, 'X-CSRF-Protection': '1'}
+        email = 'cutover@example.test'
+        challenge = client.post('/api/v1/first-owner/code', headers=public, json={'email': email}).json()
+        owner = client.post('/api/v1/first-owner/verify', headers=public, json={
+            'challenge': challenge['challenge'], 'code': challenge['synthetic_code']}).json()
+        slug = owner['target'].split('/')[2]
+        headers = {**public, 'X-CSRF-Token': owner['csrf_token']}
+        root = '/api/v1/owner'
+        assert client.post('/api/v1/first-owner/card', headers=headers,
+                           json={'provides_services': False}).status_code == 200
+        draft = client.get(root+'/setup').json()
+        assert draft['requires_apply'] and not draft['open']
+        hours = [{'day': day, 'start': '09:00', 'end': '18:00'} for day in range(7)]
+        config = draft['configuration']
+        config.update(name='Synthetic', phone='0505550100', hours=hours,
+                      staff=[dict(key='new-barber', name='Demo', active=True, hours=hours, breaks=[])],
+                      services=[dict(key='new-cut', name='Cut', duration=30, cents=8000,
+                                     active=True, staff=['new-barber'])])
+        saved = client.patch(root+'/setup', headers=headers, json={
+            'revision': draft['revision'], 'configuration': config}).json()
+
+        def change(state, action):
+            response = client.post(root+'/setup/publish', headers=headers, json={
+                'action': action, 'revision': state['revision'], 'confirm': True})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        applied = change(saved, 'apply')
+        assert applied == client.get(root+'/setup').json()
+        assert not applied['open'] and not applied['requires_apply']
+        staff = int(applied['configuration']['staff'][0]['key'])
+        service = int(applied['configuration']['services'][0]['key'])
+        invite = client.post(f'{root}/staff-invites/{staff}', headers=headers).json()
+        owner_cookies = dict(client.cookies)
+        client.cookies.clear()
+        joined = client.post(f'/api/v1/public/businesses/{slug}/staff-invite/accept', headers=public,
+                             json=dict(token=invite['token'], first_name='Demo', last_name='Staff',
+                                       phone='0500000000', mock_verified=True))
+        assert joined.status_code == 200
+        staff_cookies = dict(client.cookies)
+        client.cookies.clear()
+        client.cookies.update(owner_cookies)
+
+        def verify(appointment, start):
+            for role, cookies in [('staff', staff_cookies), ('owner', owner_cookies)]:
+                client.cookies.clear()
+                client.cookies.update(cookies)
+                entries = client.get(f'/api/v1/{role}/appointments?from_date=2027-01-04&to_date_exclusive=2027-01-05').json()['appointments']
+                entry, = [item for item in entries if item['appointment_id'] == appointment]
+                assert entry['start_datetime'] == start and entry['status'] == 'BOOKED'
+                assert 'Promised' in str(entry) and 'Cut' in str(entry)
+
+        def manual(time):
+            slot = dict(staff_id=staff, start_datetime='2027-01-04T'+time, service_ids=[service])
+            body = booking_body(client, headers, slot=slot, customer={'type':'NEW', 'name':'Promised'})
+            booked = client.post(root+'/appointments', headers=headers, json=body)
+            assert booked.status_code == 201, booked.text
+            assert booked.json()['total_price'] == '80.00'
+            verify(booked.json()['appointment_id'], slot['start_datetime'])
+            return booked
+
+        first = manual('11:00:00')
+        target = '2027-01-04T12:00:00'
+        moved = move(client, first, headers, {'start_datetime': target})
+        assert moved.status_code == 200 and moved.json()['total_price'] == '80.00'
+        verify(first.json()['appointment_id'], target)
+        paused = change(change(applied, 'open'), 'pause')
+        manual('14:00:00')
+        verify(first.json()['appointment_id'], target)
+        assert change(paused, 'open')['open']

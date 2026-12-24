@@ -96,16 +96,21 @@ def execute_booking(request, context, operation, scheduling=False, response_mode
             raise AuthHTTPError(401, "UNAUTHENTICATED", clear_cookie=True)
         with closing(database.open_development_database(request.app.state.auth_database_path)) as connection:
             check_tenant_header(request, connection, fresh.principal)
-            if new_booking and not customer_booking_open(
-                connection, fresh.principal.business_id, getattr(request.app.state, "setup_business_id", None)
-            ):
-                raise AuthHTTPError(409, "CUSTOMER_BOOKING_NOT_OPEN")
+
+            def check_booking():
+                if not customer_booking_open(
+                    connection, fresh.principal.business_id, getattr(request.app.state, "setup_business_id", None)
+                ):
+                    raise AuthHTTPError(409, "CUSTOMER_BOOKING_NOT_OPEN")
+
+            if new_booking:
+                check_booking()
             if scheduling:
                 from app.db.repositories import get_booking_business
                 business = get_booking_business(connection, fresh.principal.business_id)
                 if not business or not booking_clock.scheduling_clock_ready(business["timezone"]):
                     raise AuthHTTPError(503, "BOOKING_CLOCK_CONFIGURATION_INVALID")
-            value = operation(CustomerBooking(connection, fresh.principal))
+            value = operation(CustomerBooking(connection, fresh.principal, check_booking=check_booking))
             if response_model is not None:
                 try:
                     value = response_model.model_validate(value).model_dump(mode="json")

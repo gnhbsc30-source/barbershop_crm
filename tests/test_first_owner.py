@@ -67,6 +67,16 @@ def test_explicit_open_guest_booking_and_foreign_owner(guest_clock):
             assert client.post('/api/v1/owner/setup/publish',headers=headers,json={'revision':saved['revision'],'confirm':False}).status_code == 409
             opened=client.post('/api/v1/owner/setup/publish',headers=headers,json={'revision':saved['revision'],'confirm':True})
             assert opened.status_code == 200,opened.text
+            assert opened.json()['open'] is False
+            endpoint = '/api/v1/owner/setup/publish'
+            applied = client.get('/api/v1/owner/setup').json()
+            assert applied == opened.json()
+            assert client.get(root+'/services').status_code == 409
+            assert client.post(endpoint, headers=headers, json={
+                'action':'open', 'revision':applied['revision'], 'confirm':False}).status_code == 409
+            opened = client.post('/api/v1/owner/setup/publish', headers=headers,
+                                 json={'revision': opened.json()['revision'], 'action': 'open', 'confirm': True})
+            assert opened.status_code == 200, opened.text
             assert opened.json()['open']
             service=int(opened.json()['configuration']['services'][0]['key'])
             slots=client.get(root+f'/slots?date=2027-01-04&service_id={service}').json()
@@ -74,6 +84,24 @@ def test_explicit_open_guest_booking_and_foreign_owner(guest_clock):
             booked=client.post(root+'/booking',headers=h,json=payload)
             assert booked.status_code == 201,booked.text
             assert client.post(root+'/booking',headers=h,json=payload).status_code == 201
+            pause = {'revision':opened.json()['revision'], 'action':'pause', 'confirm':True}
+            paused = client.post(endpoint, headers=headers, json=pause).json()
+            assert not paused['open']
+            assert client.post(endpoint, headers=headers, json=pause).status_code == 409
+            stale = {**payload, 'attempt_key':'a'*64, 'start_datetime':slots['slots'][-1]['start_datetime']}
+            denied = client.post(root+'/booking',headers=h,json=stale)
+            assert denied.status_code == 409 and denied.json()['error']['code'] == 'CUSTOMER_BOOKING_NOT_OPEN'
+            assert client.post(root+'/resolve',headers=h,json={'attempt_key':payload['attempt_key']}).json() == booked.json()
+            assert client.post(root+'/booking',headers=h,json=payload).status_code == 201
+            saved = client.patch('/api/v1/owner/setup', headers=headers, json={
+                'revision':paused['revision'], 'configuration':paused['configuration']}).json()
+            assert not saved['open']
+            applied = client.post(endpoint, headers=headers, json={'revision':saved['revision'], 'confirm':True}).json()
+            assert not applied['open']
+            reopened = client.post(endpoint, headers=headers, json={
+                'revision':applied['revision'], 'action':'open', 'confirm':True})
+            assert reopened.json()['open']
+            assert client.get(root+'/services').status_code == 200
             with closing(database.open_development_database(app.state.auth_database_path)) as db:
                 rows=db.execute('SELECT id,business_id,staff_id FROM appointments').fetchall()
                 assert len(rows)==1
