@@ -9,6 +9,40 @@ and start `python -m app.dev_server` with `TZ=Asia/Jerusalem` and a server-side
 existing API usable without public business URLs. Access-code login is for the
 local development fixture only.
 
+## Synthetic first-owner demo with optional persistence
+
+With the frontend build available, run from the disposable checkout. Use only
+invented contact details and `@example.test` owner addresses. The launcher
+uses an available port on `127.0.0.1` and simulates verification without sending
+mail. This is a local demo and is unsuitable for production.
+
+```sh
+# Temporary storage, cleaned up on normal exit
+python -m app.first_owner_demo
+
+# Create durable storage once. Choose a directory that does not exist.
+python -m app.first_owner_demo --create-storage "$PWD/.local-first-owner-state"
+
+# After stopping the demo with Ctrl+C, reopen the same storage
+python -m app.first_owner_demo --storage "$PWD/.local-first-owner-state"
+```
+
+Use the printed `/first-owner` URL each time. Sign in again as an owner with
+the same synthetic address, or as an invited barber with the existing demo
+access code. Drafts, published configuration, accepted staff accounts and
+bookings are stored in SQLite. Login sessions and pending verification
+challenges start fresh on every launch.
+
+Durable storage uses Unix file locking. Keep the directory private, on a local filesystem, with its original
+database and ownership marker together. Use a physical path (`pwd -P` shows
+it) if the checkout is reached through a symlink. The launcher refuses
+existing paths in creation mode and checks ownership, the marker, and database
+identity in reopen mode. Symlinks, concurrent use, and unexpected files
+(including a leftover SQLite journal) are rejected. If startup is interrupted
+or storage is refused, preserve the directory for inspection. The launcher
+does not repair, replace, or reset it. Use a different, unused directory
+to start a separate demo.
+
 ## Full regression gate
 
 From the repository root, with Python 3.12, Node 24 and a free loopback port
