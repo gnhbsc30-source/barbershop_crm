@@ -52,7 +52,7 @@ def close_connection(connection: sqlite3.Connection) -> None:
     connection.close()
 
 
-def open_development_database(path: Path, *, create: bool = False) -> sqlite3.Connection:
+def open_development_database(path: Path, *, create: bool = False, read_only: bool = False) -> sqlite3.Connection:
     """Explicit dev-tool connection; never adopt/create a DB by accident.
 
     The caller validates the dedicated private development path. Existing normal
@@ -61,7 +61,8 @@ def open_development_database(path: Path, *, create: bool = False) -> sqlite3.Co
     if create:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
-    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
+    mode = "ro" if read_only else "rw"
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
     connection.row_factory = sqlite3.Row
     try:
         connection.execute("PRAGMA foreign_keys = ON")

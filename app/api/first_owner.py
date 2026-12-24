@@ -87,10 +87,14 @@ def verify_sync(request,response,data):
             raise AuthHTTPError(401, 'INVALID_CREDENTIALS')
     # Retry uses a fresh code for the same email; unique email + serialized transaction
     # returns the previously committed draft even when the original response was lost.
-    with closing(database.open_development_database(state.auth_database_path)) as db:
-        with database.transaction(db):
+    inspection = state.first_owner_inspection
+    boundary = database.read_snapshot if inspection else database.transaction
+    with closing(database.open_development_database(state.auth_database_path, read_only=inspection)) as db:
+        with boundary(db):
             row = db.execute('SELECT * FROM synthetic_owners WHERE email=?', (entry[0],)).fetchone()
             if row is None:
+                if inspection:
+                    raise AuthHTTPError(401, 'INVALID_CREDENTIALS')
                 business = db.execute("INSERT INTO businesses(business_name) VALUES('מספרה בהקמה')").lastrowid
                 access = generate_access_code()
                 selector, secret = access.split('.')

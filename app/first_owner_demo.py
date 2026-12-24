@@ -1,85 +1,13 @@
 """Loopback-only synthetic demo with optional private, reusable storage."""
 import argparse
-from contextlib import ExitStack, closing, contextmanager
-import os
+from contextlib import ExitStack
 from pathlib import Path
-from secrets import token_hex
 import socket
 import sqlite3
-import stat
 from tempfile import TemporaryDirectory
 
-from app.db import database
 
-DATABASE_NAME = 'synthetic.sqlite3'
-MARKER_NAME = '.barbershop-synthetic-v1'
-
-
-def _initialize_database(path, owner_token=None):
-    with closing(database.open_development_database(path, create=True)) as db:
-        db.execute('''CREATE TABLE synthetic_owners (
-            email TEXT PRIMARY KEY, business_id INTEGER NOT NULL UNIQUE REFERENCES businesses(id),
-            user_id INTEGER NOT NULL UNIQUE REFERENCES users(id), slug TEXT NOT NULL UNIQUE,
-            card_decision INTEGER CHECK(card_decision IN (0,1)),
-            staff_id INTEGER UNIQUE REFERENCES staff(id))''')
-        if owner_token is not None:
-            db.execute('CREATE TABLE synthetic_storage_owner (token TEXT NOT NULL)')
-            db.execute('INSERT INTO synthetic_storage_owner VALUES (?)', (owner_token,))
-        db.commit()
-
-
-def _private_file(path):
-    info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_mode & 0o077 or info.st_nlink != 1):
-        raise ValueError(f'Expected a private, locally owned file: {path.name}')
-    return info
-
-
-@contextmanager
-def _durable_database(directory, *, create):
-    try:
-        import fcntl
-    except ImportError:
-        raise ValueError('Durable storage requires Unix file locking') from None
-
-    directory = directory.absolute()
-    if '..' in directory.parts or any(parent.is_symlink() for parent in directory.parents):
-        raise ValueError('Use a physical storage path without symlinks or ".."')
-    if create:
-        directory.mkdir(mode=0o700)
-    descriptor = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(descriptor)
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError('Storage must be a private directory owned by the current user')
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        path = directory / DATABASE_NAME
-        marker = directory / MARKER_NAME
-        if create:
-            token = token_hex(32)
-            _initialize_database(path, token)
-            info = _private_file(path)
-            marker_fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(marker_fd, 'w', encoding='ascii') as file:
-                file.write(f'{info.st_dev}:{info.st_ino} {token}\n')
-        else:
-            if {item.name for item in directory.iterdir()} != {DATABASE_NAME, MARKER_NAME}:
-                raise ValueError('Storage has missing or unexpected files')
-            info = _private_file(path)
-            if _private_file(marker).st_size > 128:
-                raise ValueError('Invalid synthetic storage marker')
-            marker_text = marker.read_text(encoding='ascii')
-            binding = f'{info.st_dev}:{info.st_ino} '
-            token = marker_text.removeprefix(binding).removesuffix('\n')
-            if len(token) != 64 or marker_text != f'{binding}{token}\n':
-                raise ValueError('Synthetic storage marker does not match the database file')
-            with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)) as db:
-                if db.execute('SELECT token FROM synthetic_storage_owner').fetchmany(2) != [(token,)]:
-                    raise ValueError('Database does not match the synthetic storage marker')
-        yield path
-    finally:
-        os.close(descriptor)
+from app.synthetic_storage import DATABASE_NAME, MARKER_NAME, _durable_database, _initialize_database, copy_storage
 
 
 def create_demo(*, test_port=None):
@@ -95,12 +23,15 @@ def create_demo(*, test_port=None):
 
 
 def _loopback_port():
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
+    while True:
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        if port not in (8000, 8010):
+            return port
 
 
-def _application(path, *, test_port=None):
+def _application(path, *, test_port=None, inspection=False):
     from app.main import app
     port = test_port if test_port is not None else _loopback_port()
     origin = f'http://127.0.0.1:{port}'
@@ -115,8 +46,35 @@ def _application(path, *, test_port=None):
     from app.api.first_owner import router
     demo.include_router(router)
     demo.state.first_owner_database = path
+    demo.state.first_owner_inspection = inspection
+    if inspection:
+        demo.add_middleware(InspectionMiddleware)
     demo.add_middleware(LoopbackSecurityMiddleware, origin=origin)
     return demo, origin
+
+
+class InspectionMiddleware:
+    """Allow only viewing and the existing session lifecycle on a restored copy."""
+
+    SESSION_ACTIONS = {
+        ('POST', '/api/v1/first-owner/code'),
+        ('POST', '/api/v1/first-owner/verify'),
+        ('POST', '/api/v1/auth/dev-session'),
+        ('DELETE', '/api/v1/auth/session'),
+    }
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        from starlette.responses import JSONResponse
+
+        if (scope['type'] == 'http' and scope['method'] not in ('GET', 'HEAD')
+                and (scope['method'], scope['path']) not in self.SESSION_ACTIONS):
+            await JSONResponse({'error': {'code': 'RESTORED_COPY_READ_ONLY'}},
+                               status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def main(argv=None):
@@ -128,18 +86,31 @@ def main(argv=None):
                          help='create a new private synthetic storage directory')
     storage.add_argument('--storage', type=Path, metavar='DIR',
                          help='reopen a verified synthetic storage directory')
+    storage.add_argument('--backup', nargs=2, type=Path, metavar=('STORAGE', 'SNAPSHOT'),
+                         help='create a verified snapshot in a new private directory')
+    storage.add_argument('--restore', nargs=2, type=Path, metavar=('SNAPSHOT', 'DESTINATION'),
+                         help='restore a verified snapshot to a new inspection directory')
     args = parser.parse_args(argv)
+    if args.backup or args.restore:
+        try:
+            copy_storage(*(args.backup or args.restore), restore=args.restore is not None)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.error(f'Synthetic storage refused: {error}')
+        print('Synthetic inspection copy restored' if args.restore else 'Synthetic snapshot verified')
+        return
     with ExitStack() as resources:
         if args.create_storage is None and args.storage is None:
             demo, directory, origin = create_demo()
             resources.callback(directory.cleanup)
         else:
             try:
-                path = resources.enter_context(_durable_database(
+                path, kind = resources.enter_context(_durable_database(
                     args.create_storage or args.storage, create=args.create_storage is not None))
             except (OSError, ValueError, sqlite3.Error) as error:
                 parser.error(f'Synthetic storage refused: {error}')
-            demo, origin = _application(path)
+            demo, origin = _application(path, inspection=kind == "inspection")
+        if demo.state.first_owner_inspection:
+            print('RESTORED COPY — inspection only. Booking and other data changes are blocked.', flush=True)
         print(f'SYNTHETIC ONLY — no mail. Open {origin}/first-owner', flush=True)
         uvicorn.run(demo, host='127.0.0.1', port=int(origin.rsplit(':',1)[1]),
                     access_log=False, server_header=False, proxy_headers=False)

@@ -36,12 +36,31 @@ challenges start fresh on every launch.
 Durable storage uses Unix file locking. Keep the directory private, on a local filesystem, with its original
 database and ownership marker together. Use a physical path (`pwd -P` shows
 it) if the checkout is reached through a symlink. The launcher refuses
-existing paths in creation mode and checks ownership, the marker, and database
-identity in reopen mode. Symlinks, concurrent use, and unexpected files
-(including a leftover SQLite journal) are rejected. If startup is interrupted
-or storage is refused, preserve the directory for inspection. The launcher
-does not repair, replace, or reset it. Use a different, unused directory
-to start a separate demo.
+existing paths in creation mode. On reopen it locks the directory and checks
+ownership, inode binding, and the synthetic database token. After a process
+crash it lets SQLite roll back its own journal and verifies schema, integrity
+and foreign keys before serving. Symlinks, hardlinks, concurrent use and
+unexpected files are refused. Preserve a refused directory for inspection.
+
+With the demo stopped, create a verified SQLite snapshot and restore it to a
+separate directory. Both output directories must be new, with an existing
+physical parent. Use a cleanly closed source for backup.
+
+```sh
+LIVE="$(pwd -P)/.local-first-owner-state"
+SNAPSHOT="$(pwd -P)/.local-first-owner-snapshot"
+INSPECTION="$(pwd -P)/.local-first-owner-inspection"
+python -m app.first_owner_demo --backup "$LIVE" "$SNAPSHOT"
+python -m app.first_owner_demo --restore "$SNAPSHOT" "$INSPECTION"
+python -m app.first_owner_demo --storage "$INSPECTION"
+```
+
+Sign in again to view the restored calendars. Existing owner and staff identities
+are available. The restored launcher blocks booking, setup and account changes
+at the HTTP boundary. Changes committed to the source after the snapshot remain
+in the source. Keep the snapshot database and its marker together. A failed or
+interrupted copy may leave an incomplete directory. Use a fresh destination on
+retry and keep incomplete files available for diagnosis.
 
 ## Full regression gate
 
