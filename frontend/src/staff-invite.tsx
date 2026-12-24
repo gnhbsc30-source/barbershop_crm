@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {api} from './api';
+import {api, ApiError} from './api';
 import type {Session} from './api';
 import {ownerRequest} from './owner-api';
 import type {ResourceId} from './transport';
@@ -42,6 +42,13 @@ export function OwnerInvites({slug, csrf}: {slug: string; csrf: string}) {
   </section>;
 }
 
+function inviteErrorMessage(failure: unknown, fallback: string) {
+  if (failure instanceof ApiError && failure.status === 409 && failure.message === 'SIGN_OUT_FIRST') {
+    return 'כדי להצטרף לצוות, התנתקו מהחשבון ופתחו מחדש את הקישור המקורי להזמנה, או פתחו את הקישור המקורי להזמנה בחלון גלישה פרטי.';
+  }
+  return fallback;
+}
+
 export function StaffJoin({slug, onAccepted, onCode}: {slug: string; onAccepted: (session: Session) => void; onCode: (code: string) => void}) {
   const [newCode] = useState(newAccessCode);
   const [token] = useState(() => {const value = location.hash.slice(1); history.replaceState(null,'',location.pathname); return value;});
@@ -52,7 +59,9 @@ export function StaffJoin({slug, onAccepted, onCode}: {slug: string; onAccepted:
   const post = <T,>(suffix: string, payload: unknown) => api<T>(path + suffix, {method:'POST',
     headers:{'Content-Type':'application/json','X-CSRF-Protection':'1'},body:JSON.stringify(payload)});
   useEffect(() => {
-    void post<typeof preview>('', {token}).then(setPreview).catch(() => setError('ההזמנה אינה זמינה. אם כבר התקבלה, היכנסו עם קוד הגישה. אחרת בקשו מהבעלים הזמנה חדשה.'));
+    void post<typeof preview>('', {token}).then(setPreview).catch((failure: unknown) => {
+      setError(inviteErrorMessage(failure, 'ההזמנה אינה זמינה. אם כבר התקבלה, היכנסו עם קוד הגישה. אחרת בקשו מהבעלים הזמנה חדשה.'));
+    });
   }, [token, slug]);
   return <section><h2>הצטרפות לצוות בדמו</h2><p>{warning}. נתונים סינתטיים בלבד.</p>
     {error && <p role="alert">{error}</p>}
@@ -67,7 +76,9 @@ export function StaffJoin({slug, onAccepted, onCode}: {slug: string; onAccepted:
           email:fields.get('email'),mock_verified:fields.get('verified') === 'on',existing_code:fields.get('existing_code') || null,new_code:newCode});
         onCode(value.access_code); onAccepted(value.session);
 
-      } catch {setError('לא התקבל אישור קבלה. נסו כניסה רגילה עם הקוד שבטופס (או קוד החשבון הקיים). אין לשלוח שוב לפני בדיקה.');}
+      } catch (failure) {
+        setError(inviteErrorMessage(failure, 'לא התקבל אישור קבלה. נסו כניסה רגילה עם הקוד שבטופס (או קוד החשבון הקיים). אין לשלוח שוב לפני בדיקה.'));
+      }
       finally {setBusy(false);}
     }}><p>מספרה: <bdi>{preview.salon_name}</bdi> · כרטיס: <bdi>{preview.staff_name}</bdi></p>
       <label>שם פרטי<input name="first_name" required maxLength={80}/></label>
