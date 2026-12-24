@@ -178,3 +178,32 @@ def test_activation_requires_active_provisioned_owner(http_data,monkeypatch,kind
     with pytest.raises(ValueError,match='INVALID_SYNTHETIC_STAFF_JOIN'):
         with TestClient(app,base_url=DEVELOPMENT_ORIGIN):
             pass
+
+
+def test_regular_app_registration_and_invites_disabled_by_default(http_data, monkeypatch):
+    from app.services.authentication import generate_access_code
+    from test_tenant_context import browser
+
+    monkeypatch.setenv('BARBERSHOP_DEV_SLUGS', '{"demo":1}')
+    monkeypatch.delenv('BARBERSHOP_SYNTHETIC_STAFF_JOIN_SLUG', raising=False)
+    monkeypatch.delenv('BARBERSHOP_DEV_REGISTRATION_SLUG', raising=False)
+    with browser() as client:
+        before = http_data[0].read_bytes()
+        headers = owner(client, http_data)
+        for endpoint in (ROOT + '/1', ROOT + '/1/revoke'):
+            assert client.post(endpoint, headers=headers).status_code == 404
+        client.cookies.clear()
+        token = 'a' * 43
+        for endpoint, body in [
+            ('/api/v1/first-owner/code', {'email': 'demo@example.test'}),
+            ('/api/v1/first-owner/verify', {'challenge': 'a' * 32, 'code': '123456'}),
+            (PUBLIC, {'token': token}),
+            (PUBLIC + '/accept', payload(token)),
+            ('/api/v1/public/businesses/demo/barbers/1/guest/claim/signup',
+             {'invitation': 'b' * 64, 'code': '123456', 'access_code': generate_access_code()}),
+        ]:
+            refused = client.post(endpoint, headers=LOGIN_HEADERS, json=body)
+            assert refused.status_code == 404
+            assert 'set-cookie' not in refused.headers
+        assert client.get('/api/v1/auth/me').status_code == 401
+        assert http_data[0].read_bytes() == before

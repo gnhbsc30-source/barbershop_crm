@@ -1,11 +1,16 @@
 import sqlite3
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator
 
 from app.core.config import settings
 
+
+# Only the restored launcher sets this for the duration of an ASGI request.
+# The request context follows FastAPI's worker threads, including imported helpers.
+inspection_mode = ContextVar("inspection_mode", default=False)
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATABASE_PATH = BASE_DIR / settings.database_path
@@ -58,6 +63,9 @@ def open_development_database(path: Path, *, create: bool = False, read_only: bo
     The caller validates the dedicated private development path. Existing normal
     application connection and initialization behavior stays unchanged.
     """
+    read_only = read_only or inspection_mode.get()
+    if create and read_only:
+        raise ValueError("Cannot create a database in read-only mode")
     if create:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)

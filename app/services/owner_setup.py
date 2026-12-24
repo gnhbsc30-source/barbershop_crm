@@ -137,6 +137,8 @@ def _requires_apply(row, business_id, closed_business_id):
 
 
 def customer_booking_open(connection, business_id, closed_business_id):
+    if database.inspection_mode.get():
+        return False
     # Legacy rows retain their prior public state until the first explicit write.
     enabled = store.booking_open(connection, business_id)
     if enabled is not None:

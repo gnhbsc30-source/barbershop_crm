@@ -37,10 +37,19 @@ Durable storage uses Unix file locking. Keep the directory private, on a local f
 database and ownership marker together. Use a physical path (`pwd -P` shows
 it) if the checkout is reached through a symlink. The launcher refuses
 existing paths in creation mode. On reopen it locks the directory and checks
-ownership, inode binding, and the synthetic database token. After a process
-crash it lets SQLite roll back its own journal and verifies schema, integrity
+ownership and the exact device/inode binding. The marker must match the single
+token and explicit kind (live, snapshot or inspection) in the synthetic database.
+Only snapshots and inspection copies require and permit a SHA-256 checksum.
+After a crash, only a verified live identity read without journal processing
+permits SQLite to recover its journal. Startup then verifies schema, integrity
 and foreign keys before serving. Symlinks, hardlinks, concurrent use and
 unexpected files are refused. Preserve a refused directory for inspection.
+
+Older durable databases with token-only ownership, including
+old backups with an external kind, cannot prove their role. Leave the entire
+directory unchanged for review. There is no automatic upgrade or marker repair.
+Use a new empty location for a fresh demo. Temporary demos and the regular
+development schema are unchanged.
 
 With the demo stopped, create a verified SQLite snapshot and restore it to a
 separate directory. Both output directories must be new, with an existing
@@ -57,8 +66,11 @@ python -m app.first_owner_demo --storage "$INSPECTION"
 
 Sign in again to view the restored calendars. Existing owner and staff identities
 are available. The restored launcher blocks booking, setup and account changes
-at the HTTP boundary. Changes committed to the source after the snapshot remain
-in the source. Keep the snapshot database and its marker together. A failed or
+at the HTTP boundary and opens request connections read-only. Public booking
+appears closed even if the saved business was open. Backup and restore commit
+the new kind only in the destination and publish its marker last. Changes
+committed to the source after the snapshot remain in the source.
+Keep the snapshot database and its marker together. A failed or
 interrupted copy may leave an incomplete directory. Use a fresh destination on
 retry and keep incomplete files available for diagnosis.
 

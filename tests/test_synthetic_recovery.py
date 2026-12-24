@@ -14,7 +14,7 @@ import pytest
 from app.db import database
 from app.first_owner_demo import _application
 from app.services import guest_booking
-from app.synthetic_storage import DATABASE_NAME, MARKER_NAME, _durable_database
+from app.synthetic_storage import DATABASE_NAME, MARKER_NAME, _durable_database, copy_storage
 from test_customer_booking_api import confirmation
 
 
@@ -35,39 +35,45 @@ def sign_in(client, headers, email='recovery@example.test'):
     })
 
 
+def open_salon(client, headers, email):
+    owner = sign_in(client, headers, email).json()
+    slug = owner['target'].split('/')[2]
+    owner_headers = {**headers, 'X-CSRF-Token': owner['csrf_token']}
+    assert client.post('/api/v1/first-owner/card', headers=owner_headers,
+                       json={'provides_services': False}).status_code == 200
+    draft = client.get('/api/v1/owner/setup').json()
+    hours = [{'day': i, 'start': '09:00', 'end': '18:00'} for i in range(7)]
+    configuration = {
+        **draft['configuration'], 'name': 'Synthetic recovery', 'phone': '0505550100',
+        'hours': hours,
+        'staff': [{'key': 'new-staff', 'name': 'Demo staff', 'active': True,
+                   'hours': hours, 'breaks': []}],
+        'services': [{'key': 'new-cut', 'name': 'Demo haircut', 'duration': 30,
+                      'cents': 8000, 'active': True, 'staff': ['new-staff']}],
+    }
+    result = client.patch('/api/v1/owner/setup', headers=owner_headers, json={
+        'revision': draft['revision'], 'configuration': configuration,
+    })
+    assert result.status_code == 200, result.text
+    opened = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
+                         json={'revision': result.json()['revision'], 'confirm': True})
+    assert opened.status_code == 200, opened.text
+    assert opened.json()['open'] is False
+    opened = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
+                         json={'revision': opened.json()['revision'], 'action': 'open', 'confirm': True})
+    assert opened.status_code == 200, opened.text
+    service = int(opened.json()['configuration']['services'][0]['key'])
+    staff = int(opened.json()['configuration']['staff'][0]['key'])
+    assert opened.json()['open'] is True
+    return slug, owner_headers, staff, service
+
+
 @pytest.fixture
 def scenario(tmp_path):
     storage = tmp_path.resolve() / 'live'
     day = (date.today() + timedelta(days=7)).isoformat()
     with demo(storage, create=True) as (client, headers):
-        owner = sign_in(client, headers).json()
-        slug = owner['target'].split('/')[2]
-        owner_headers = {**headers, 'X-CSRF-Token': owner['csrf_token']}
-        assert client.post('/api/v1/first-owner/card', headers=owner_headers,
-                           json={'provides_services': False}).status_code == 200
-        draft = client.get('/api/v1/owner/setup').json()
-        hours = [{'day': i, 'start': '09:00', 'end': '18:00'} for i in range(7)]
-        configuration = {
-            **draft['configuration'], 'name': 'Synthetic recovery', 'phone': '0505550100',
-            'hours': hours,
-            'staff': [{'key': 'new-staff', 'name': 'Demo staff', 'active': True,
-                       'hours': hours, 'breaks': []}],
-            'services': [{'key': 'new-cut', 'name': 'Demo haircut', 'duration': 30,
-                          'cents': 8000, 'active': True, 'staff': ['new-staff']}],
-        }
-        result = client.patch('/api/v1/owner/setup', headers=owner_headers, json={
-            'revision': draft['revision'], 'configuration': configuration,
-        })
-        assert result.status_code == 200, result.text
-        opened = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
-                             json={'revision': result.json()['revision'], 'confirm': True})
-        assert opened.status_code == 200, opened.text
-        assert opened.json()['open'] is False
-        opened = client.post('/api/v1/owner/setup/publish', headers=owner_headers,
-                             json={'revision': opened.json()['revision'], 'action': 'open', 'confirm': True})
-        assert opened.status_code == 200, opened.text
-        service = int(opened.json()['configuration']['services'][0]['key'])
-        staff = int(opened.json()['configuration']['staff'][0]['key'])
+        slug, owner_headers, staff, service = open_salon(client, headers, 'recovery@example.test')
         invite = client.post(f'/api/v1/owner/staff-invites/{staff}', headers=owner_headers)
         assert invite.status_code == 200, invite.text
         assert client.delete('/api/v1/auth/session', headers=owner_headers).status_code == 204
@@ -134,6 +140,15 @@ raise AssertionError('booking never reached crash boundary')
     journal = storage / (DATABASE_NAME + '-journal')
     if not committed:
         assert journal.read_bytes()[:8] == bytes.fromhex('d9d505f920a163d7')
+        marker = storage / MARKER_NAME
+        valid = marker.read_bytes()
+        marker.write_bytes(b' '.join(valid.split()[:2]) + b'\n')
+        before = contents(storage)
+        with pytest.raises(ValueError):
+            with _durable_database(storage, create=False):
+                pytest.fail('ambiguous database reached recovery')
+        assert contents(storage) == before
+        marker.write_bytes(valid)
     with demo(storage) as (client, headers):
         assert not journal.exists()
         assert counts(storage) == ((2,) if committed else (1,)) * 4
@@ -258,3 +273,188 @@ def test_refuses_raw_copies_and_modified_snapshot(tmp_path):
         db.commit()
     assert 'checksum failed' in command('--restore', snapshot, target).stderr
     assert not target.exists()
+
+
+def contents(directory):
+    return {item.name: item.read_bytes() for item in directory.iterdir()}
+
+
+@pytest.mark.parametrize('damage', [
+    'prefix', 'truncated', 'false-live', 'false-live-journal', 'false-inspection',
+    'legacy', 'legacy-new-marker', 'live-digest', 'missing-digest', 'missing-marker', 'bad-digest',
+])
+def test_ambiguous_storage_is_preserved(tmp_path, damage):
+    from hashlib import sha256
+
+    live = tmp_path.resolve() / 'live'
+    with _durable_database(live, create=True):
+        pass
+    storage = live
+    if damage in ('truncated', 'false-live', 'false-live-journal', 'missing-digest', 'bad-digest'):
+        snapshot = live.parent / 'snapshot'
+        storage = live.parent / 'inspection'
+        copy_storage(live, snapshot, restore=False)
+        copy_storage(snapshot, storage, restore=True)
+    marker = storage / MARKER_NAME
+    path = storage / DATABASE_NAME
+    binding, token, *_ = marker.read_text().split()
+    if damage.startswith('legacy'):
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('DROP TABLE synthetic_storage_owner')
+            db.execute('CREATE TABLE synthetic_storage_owner (token TEXT NOT NULL)')
+            db.execute('INSERT INTO synthetic_storage_owner VALUES (?)', (token,))
+            db.commit()
+    if damage == 'missing-marker':
+        marker.unlink()
+    elif damage == 'prefix':
+        marker.write_text(marker.read_text().split(' ', 1)[1])
+    elif damage in ('truncated', 'legacy'):
+        marker.write_text(f'{binding} {token}\n')
+    elif damage == 'bad-digest':
+        marker.write_text(f'{binding} {token} inspection {"0" * 64}\n')
+    elif damage == 'missing-digest':
+        marker.write_text(f'{binding} {token} inspection\n')
+    elif damage in ('false-inspection', 'live-digest'):
+        kind = 'inspection' if damage == 'false-inspection' else 'live'
+        marker.write_text(f'{binding} {token} {kind} {sha256(path.read_bytes()).hexdigest()}\n')
+    else:
+        marker.write_text(f'{binding} {token} live\n')
+    if damage == 'false-live-journal':
+        journal = storage / (DATABASE_NAME + '-journal')
+        journal.touch(mode=0o600)
+        journal.write_bytes(bytes(512))
+    before = contents(storage)
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            with _durable_database(storage, create=False):
+                pytest.fail('ambiguous storage opened')
+        assert contents(storage) == before
+
+
+def test_inspection_closes_setup_links_and_stale_booking(scenario):
+    live, root, payload, day, _ = scenario
+    snapshot, restored = live.parent / 'snapshot', live.parent / 'inspection'
+    source = contents(live)
+    copy_storage(live, snapshot, restore=False)
+    backup = contents(snapshot)
+    copy_storage(snapshot, restored, restore=True)
+    before = contents(restored)
+    for _ in range(2):
+        with demo(restored) as (client, headers):
+            for endpoint in ('/services', f"/slots?date={day}&service_id={payload['service_ids'][0]}"):
+                result = client.get(root + endpoint)
+                assert result.status_code == 409
+                assert result.json() == {'error': {'code': 'CUSTOMER_BOOKING_NOT_OPEN'}}
+            assert client.get(root.split('/barbers/')[0]).json()['inspection'] is True
+            assert client.post(root + '/booking', headers=headers, json=payload).status_code == 403
+            owner = sign_in(client, headers).json()
+            auth = {**headers, 'X-CSRF-Token': owner['csrf_token']}
+            setup = client.get('/api/v1/owner/setup').json()
+            assert setup['open'] is False
+            assert client.get('/api/v1/owner/booking-links').json() == {'staff': []}
+            reopen = client.post('/api/v1/owner/setup/publish', headers=auth, json={
+                'revision': setup['revision'], 'action': 'open', 'confirm': True})
+            assert reopen.status_code == 403
+            assert reopen.json() == {'error': {'code': 'RESTORED_COPY_READ_ONLY'}}
+            assert client.patch('/api/v1/owner/setup', headers=auth, json={
+                'revision': setup['revision'], 'configuration': setup['configuration']}).status_code == 403
+        assert contents(restored) == before
+    assert contents(snapshot) == backup
+    assert contents(live) == source
+
+
+def test_invite_between_active_salons_is_scoped_and_single_use(tmp_path):
+    storage = tmp_path.resolve() / 'live'
+    with demo(storage, create=True) as (client, headers):
+        first, auth, staff, _ = open_salon(client, headers, 'first@example.test')
+        token = client.post(f'/api/v1/owner/staff-invites/{staff}', headers=auth).json()['token']
+        client.cookies.clear()
+        other, _, _, _ = open_salon(client, headers, 'second@example.test')
+        assert first != other
+        client.cookies.clear()
+        data = dict(token=token, first_name='Demo', last_name='Staff', phone='0505550105', mock_verified=True)
+        foreign = f'/api/v1/public/businesses/{other}/staff-invite'
+        local = f'/api/v1/public/businesses/{first}/staff-invite'
+        before = contents(storage)
+        for url, body in [(foreign, {'token': token}), (foreign + '/accept', data)]:
+            refused = client.post(url, headers=headers, json=body)
+            assert refused.status_code == 409
+            assert refused.json() == {'error': {'code': 'INVITE_UNAVAILABLE'}}
+            assert 'set-cookie' not in refused.headers
+            assert client.get('/api/v1/auth/me').status_code == 401
+            assert contents(storage) == before
+        assert client.post(local, headers=headers, json={'token': token}).status_code == 200
+        accepted = client.post(local + '/accept', headers=headers, json=data)
+        assert accepted.status_code == 200
+        assert client.get('/api/v1/auth/tenant-context/' + first).status_code == 200
+        client.cookies.clear()
+        assert client.post(local + '/accept', headers=headers, json=data).status_code == 409
+
+
+@pytest.mark.parametrize('restore', [False, True])
+def test_copy_interrupted_before_publication_preserves_source(tmp_path, monkeypatch, restore):
+    source = tmp_path.resolve() / 'live'
+    with _durable_database(source, create=True):
+        pass
+    if restore:
+        backup = source.parent / 'backup'
+        copy_storage(source, backup, restore=False)
+        source = backup
+    before = contents(source)
+    target = source.parent / 'target'
+
+    def fail_sync(fd):
+        raise OSError('interrupted publication')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fsync', fail_sync)
+        with pytest.raises(OSError, match='interrupted publication'):
+            copy_storage(source, target, restore=restore)
+    assert contents(source) == before
+    assert not (target / MARKER_NAME).exists()
+    with pytest.raises(ValueError):
+        with _durable_database(target, create=False):
+            pytest.fail('unpublished destination opened')
+
+
+def test_legacy_snapshot_with_valid_external_checksum_is_not_restorable(tmp_path):
+    from hashlib import sha256
+    snapshot = tmp_path.resolve() / 'old'
+    with _durable_database(snapshot, create=True) as (path, _):
+        binding, token, _ = (snapshot / MARKER_NAME).read_text().split()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('DROP TABLE synthetic_storage_owner')
+            db.execute('CREATE TABLE synthetic_storage_owner (token TEXT NOT NULL)')
+            db.execute('INSERT INTO synthetic_storage_owner VALUES (?)', (token,))
+        digest = sha256(path.read_bytes()).hexdigest()
+        (snapshot / MARKER_NAME).write_text(f'{binding} {token} snapshot {digest}\n')
+    before = contents(snapshot)
+    destination = snapshot.parent / 'target'
+    with pytest.raises(ValueError):
+        copy_storage(snapshot, destination, restore=True)
+    assert contents(snapshot) == before
+    assert not destination.exists()
+
+
+def test_inspection_read_handler_cannot_write_even_by_mistake(tmp_path):
+    live = tmp_path.resolve() / 'live'
+    with _durable_database(live, create=True):
+        pass
+    snapshot, restored = live.parent / 'snapshot', live.parent / 'inspection'
+    copy_storage(live, snapshot, restore=False)
+    copy_storage(snapshot, restored, restore=True)
+    before = contents(restored)
+    with _durable_database(restored, create=False) as (path, kind):
+        app, origin = _application(path, test_port=18776, inspection=kind == 'inspection')
+
+        @app.get('/api/v1/test-read')
+        def accidental_write():
+            with closing(database.open_development_database(path)) as db:
+                with pytest.raises(sqlite3.OperationalError) as error:
+                    db.execute("INSERT INTO businesses(business_name) VALUES ('Demo')")
+                assert error.value.sqlite_errorcode == sqlite3.SQLITE_READONLY
+            return {'blocked': True}
+
+        with TestClient(app, base_url=origin, client=('127.0.0.1', 12345)) as client:
+            assert client.get('/api/v1/test-read').json() == {'blocked': True}
+    assert contents(restored) == before

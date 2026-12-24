@@ -94,7 +94,9 @@ def detail_response(detail, etag, *, status=200):
 @router.get("/booking-links", response_model=PersonalBookingLinks)
 def booking_links(request: Request, context=Depends(require_owner)):
     query_keys(request)
-    return execute_owner(request, context, lambda service: service.personal_booking_links())
+    return execute_owner(request, context, lambda service: (
+        {"staff": []} if database.inspection_mode.get() else service.personal_booking_links()
+    ))
 
 
 @router.get("/appointments", response_model=CalendarPage)

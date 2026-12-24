@@ -14,7 +14,8 @@ from app.db import database, guest_claims, owner_setup, staff_invites, staff_mov
 DATABASE_NAME = 'synthetic.sqlite3'
 MARKER_NAME = '.barbershop-synthetic-v1'
 JOURNAL_MAGIC = bytes.fromhex('d9d505f920a163d7')
-OWNER_TABLE = 'CREATE TABLE synthetic_storage_owner (token TEXT NOT NULL)'
+OWNER_TABLE = """CREATE TABLE synthetic_storage_owner (
+    token TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('live','snapshot','inspection')))"""
 OWNERS_TABLE = '''CREATE TABLE synthetic_owners (
             email TEXT PRIMARY KEY, business_id INTEGER NOT NULL UNIQUE REFERENCES businesses(id),
             user_id INTEGER NOT NULL UNIQUE REFERENCES users(id), slug TEXT NOT NULL UNIQUE,
@@ -27,7 +28,7 @@ def _initialize_database(path, owner_token=None):
         db.execute(OWNERS_TABLE)
         if owner_token is not None:
             db.execute(OWNER_TABLE)
-            db.execute('INSERT INTO synthetic_storage_owner VALUES (?)', (owner_token,))
+            db.execute("INSERT INTO synthetic_storage_owner VALUES (?, 'live')", (owner_token,))
         db.commit()
 
 
@@ -110,15 +111,15 @@ def _expected_schema():
         return required, groups
 
 
-def _check_token(db, token):
+def _check_identity(db, token, kind):
     if ('table', 'synthetic_storage_owner', 'synthetic_storage_owner', OWNER_TABLE) not in _schema(db):
         raise ValueError('Missing synthetic storage ownership table')
-    if db.execute('SELECT token FROM synthetic_storage_owner').fetchmany(2) != [(token,)]:
+    if db.execute('SELECT token, kind FROM synthetic_storage_owner').fetchmany(2) != [(token, kind)]:
         raise ValueError('Database does not match the synthetic storage marker')
 
 
-def _verify(db, token):
-    _check_token(db, token)
+def _verify(db, token, kind):
+    _check_identity(db, token, kind)
     required, groups = _expected_schema()
     actual = _schema(db)
     expected = required.union(*(group for group in groups if group & actual))
@@ -136,13 +137,25 @@ def _digest(path):
         return file_digest(file, 'sha256').hexdigest()
 
 
+def _publish(staged, final):
+    # link is exclusive. Until unlink succeeds the directory and link count
+    # both fail verification, including after an interruption.
+    os.link(staged, final)
+    staged.unlink()
+
+
 def _seal(path, token, kind):
     info = _private_file(path)
-    suffix = '' if kind == 'live' else f' {kind} {_digest(path)}'
+    suffix = '' if kind == 'live' else f' {_digest(path)}'
     marker = path.with_name(MARKER_NAME)
-    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    # Publish the complete marker last. An interrupted copy is never launchable.
+    pending = marker.with_suffix('.pending')
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as file:
-        file.write(f'{info.st_dev}:{info.st_ino} {token}{suffix}\n')
+        file.write(f'{info.st_dev}:{info.st_ino} {token} {kind}{suffix}\n')
+        file.flush()
+        os.fsync(file.fileno())
+    _publish(pending, marker)
 
 
 def _verify_storage(directory, *, kinds, recover=False):
@@ -161,12 +174,15 @@ def _verify_storage(directory, *, kinds, recover=False):
     if _private_file(marker).st_size > 256:
         raise ValueError('Invalid synthetic storage marker')
     binding = f'{info.st_dev}:{info.st_ino} '
-    match = re.fullmatch(r'([0-9a-f]{64})(?: (snapshot|inspection) ([0-9a-f]{64}))?\n',
-                         marker.read_text(encoding='ascii').removeprefix(binding))
+    match = re.fullmatch(
+        re.escape(binding) + r'([0-9a-f]{64}) (live|snapshot|inspection)(?: ([0-9a-f]{64}))?\n',
+        marker.read_bytes().decode('ascii'),
+    )
     if not match:
         raise ValueError('Synthetic storage marker does not match the database file')
     token, kind, digest = match.groups()
-    kind = kind or 'live'
+    if (kind == 'live') != (digest is None):
+        raise ValueError('Invalid checksum field for synthetic storage kind')
     if kind not in kinds:
         raise ValueError(f'Storage kind {kind} is incompatible with this operation')
     if digest is not None and _digest(path) != digest:
@@ -188,14 +204,14 @@ def _verify_storage(directory, *, kinds, recover=False):
         # This read does not process the journal. The immutable ownership table
         # was committed when the storage was first created and is never updated.
         with closing(_connect(path, immutable=True)) as db:
-            _check_token(db, token)
+            _check_identity(db, token, kind)
         # SQLite decides whether the journal is hot. A read on a writable
         # connection triggers native rollback when necessary.
         with closing(_connect(path, 'rw')) as db:
-            _verify(db, token)
+            _verify(db, token, kind)
     else:
         with closing(_connect(path)) as db:
-            _verify(db, token)
+            _verify(db, token, kind)
     return path, token, kind
 
 
@@ -219,10 +235,18 @@ def copy_storage(source, destination, *, restore):
         path, token, _ = _verify_storage(source, kinds={source_kind})
         with _locked_directory(destination, create=True) as destination:
             copy = destination / DATABASE_NAME
-            # Reserve a private file before SQLite opens it.
-            os.close(os.open(copy, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            with closing(_connect(path)) as src, closing(_connect(copy, 'rw')) as dst:
+            # A backup initially contains the source identity. Never expose that
+            # intermediate database under the launcher's filename.
+            staged = destination / (DATABASE_NAME + '.pending')
+            os.close(os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            with closing(_connect(path)) as src, closing(_connect(staged, 'rw')) as dst:
                 src.backup(dst)
-                _verify(dst, token)
+                _verify(dst, token, source_kind)
+                # Only the private destination changes. Commit its classification
+                # and verify the new identity before publishing a usable marker.
+                with dst:
+                    dst.execute('UPDATE synthetic_storage_owner SET kind=?', (target_kind,))
+                    _verify(dst, token, target_kind)
+            _publish(staged, copy)
             _seal(copy, token, target_kind)
             _verify_storage(destination, kinds={target_kind})

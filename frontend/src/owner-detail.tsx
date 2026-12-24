@@ -13,8 +13,8 @@ import type {DetailFeedback} from './owner-status-actions';
 import {availableStatusActions} from './owner-status';
 import type {FinalStatus} from './owner-status';
 
-export function OwnerDetail({slug, base, navigate, id, day, csrf, newlySaved, onSessionLost}: {
-  slug: string; base: string; navigate: (target: string) => void; id: ResourceId; day: string; csrf: string; newlySaved: boolean; onSessionLost: () => void;
+export function OwnerDetail({readOnly, slug, base, navigate, id, day, csrf, newlySaved, onSessionLost}: {
+  readOnly: boolean; slug: string; base: string; navigate: (target: string) => void; id: ResourceId; day: string; csrf: string; newlySaved: boolean; onSessionLost: () => void;
 }) {
   const path = '/appointments/' + id;
   const result = useOwnerRead<Detail>(slug, path, onSessionLost);
@@ -26,7 +26,7 @@ export function OwnerDetail({slug, base, navigate, id, day, csrf, newlySaved, on
   const versioned = etag && /^"[a-f0-9]{64}"$/.test(etag);
   const reload = () => {setMoving(false); setChoice(undefined); result.reload();};
   const [now, setNow] = useState(() => new Date());
-  const booked = appointment?.status === 'BOOKED';
+  const booked = !readOnly && appointment?.status === 'BOOKED';
   useEffect(() => {
     if (!booked) return;
     setNow(new Date());
@@ -54,12 +54,12 @@ export function OwnerDetail({slug, base, navigate, id, day, csrf, newlySaved, on
         </dl>
         <h3>שירותים בתור</h3>
         <ul>{appointment.items.map(item => <li key={item.service_id}><bdi>{item.service_name}</bdi> · {item.duration_minutes} דקות · <bdi>{item.price} ₪</bdi></li>)}</ul>
-        {appointment.status === 'BOOKED' && !versioned &&
+        {booked && !versioned &&
           <p role="alert">לא ניתן לאמת את גרסת התור. רעננו את הדף לפני שינוי.</p>}
         {(editable || moving) && versioned && !choice && <Move slug={slug} path={path} csrf={csrf} etag={etag}
           appointment={appointment} onSessionLost={onSessionLost} reload={reload} feedback={setFeedback}
           editing={moving} setEditing={setMoving} editable={editable}/>}
-        {appointment.status === 'BOOKED' && versioned && !moving &&
+        {booked && versioned && !moving &&
           <OwnerStatusActions slug={slug} path={path} csrf={csrf} etag={etag} appointment={appointment}
             onSessionLost={onSessionLost} reload={reload} feedback={setFeedback} actions={actions} choice={choice} setChoice={setChoice}/>}
       </>}

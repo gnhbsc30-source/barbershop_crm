@@ -164,3 +164,50 @@ def test_combined_owner_join_booking(guest_clock,width):
                 chromium.close()
     finally:
         directory.cleanup()
+
+
+@pytest.mark.parametrize('width', [320, 1280])
+def test_inspection_calendar_setup_and_public_link(tmp_path, width):
+    from app.synthetic_storage import copy_storage
+    from test_synthetic_recovery import contents, demo, open_salon
+
+    live = tmp_path.resolve() / 'live'
+    with demo(live, create=True) as (client, headers):
+        slug, _, staff, _ = open_salon(client, headers, 'browser@example.test')
+    backup, restored = live.parent / 'snapshot', live.parent / 'inspection'
+    copy_storage(live, backup, restore=False)
+    copy_storage(backup, restored, restore=True)
+    before = contents(restored)
+    with demo(restored) as (client, headers), sync_playwright() as pw:
+        origin = headers['Origin']
+
+        def relay(route):
+            request = route.request
+            url = urlsplit(request.url)
+            assert url.netloc == urlsplit(origin).netloc
+            client.cookies.clear()
+            response = client.request(request.method, request.url, headers=request.all_headers(),
+                                      content=request.post_data_buffer, follow_redirects=False)
+            route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+        with pw.chromium.launch(executable_path=environ.get('BARBERSHOP_CHROMIUM_EXECUTABLE')) as browser:
+            page = browser.new_page(viewport={'width': width, 'height': 900})
+            page.route('**/*', relay)
+            page.goto(origin + '/first-owner')
+            page.get_by_label('דוא״ל סינתטי').fill('browser@example.test')
+            page.get_by_role('button', name='קבלת קוד דמו').click()
+            page.get_by_label('קוד חד־פעמי').fill(page.get_by_role('status').inner_text().split()[-1])
+            page.get_by_role('button', name='אימות וכניסה').click()
+            notice = page.get_by_text('עותק משוחזר לצפייה בלבד. ההזמנות סגורות.', exact=True)
+            expect(page.get_by_role('heading', name='יומן תורים')).to_be_visible()
+            expect(notice).to_be_visible()
+            expect(page.get_by_text('קישורי הזמנה אישיים')).to_have_count(0)
+            page.get_by_role('link', name='הגדרות המספרה').click()
+            expect(page.get_by_label('שם המספרה', exact=True)).to_be_disabled()
+            expect(page.get_by_role('button', name='פתיחת הזמנות')).to_have_count(0)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.context.clear_cookies()
+            page.goto(f'{origin}/b/{slug}/book/barber/{staff}')
+            expect(notice).to_be_visible()
+            expect(page.get_by_role('button', name='קביעת תור בלי הרשמה')).to_have_count(0)
+    assert contents(restored) == before

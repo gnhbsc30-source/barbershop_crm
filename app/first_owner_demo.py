@@ -74,7 +74,12 @@ class InspectionMiddleware:
             await JSONResponse({'error': {'code': 'RESTORED_COPY_READ_ONLY'}},
                                status_code=403)(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        from app.db.database import inspection_mode
+        token = inspection_mode.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            inspection_mode.reset(token)
 
 
 def main(argv=None):
@@ -95,7 +100,7 @@ def main(argv=None):
         try:
             copy_storage(*(args.backup or args.restore), restore=args.restore is not None)
         except (OSError, ValueError, sqlite3.Error) as error:
-            parser.error(f'Synthetic storage refused: {error}')
+            parser.error(f'Synthetic storage refused: {error}. הפתיחה נעצרה. שמרו את הקבצים לבירור.')
         print('Synthetic inspection copy restored' if args.restore else 'Synthetic snapshot verified')
         return
     with ExitStack() as resources:
@@ -107,7 +112,7 @@ def main(argv=None):
                 path, kind = resources.enter_context(_durable_database(
                     args.create_storage or args.storage, create=args.create_storage is not None))
             except (OSError, ValueError, sqlite3.Error) as error:
-                parser.error(f'Synthetic storage refused: {error}')
+                parser.error(f'Synthetic storage refused: {error}. הפתיחה נעצרה. שמרו את הקבצים לבירור.')
             demo, origin = _application(path, inspection=kind == "inspection")
         if demo.state.first_owner_inspection:
             print('RESTORED COPY — inspection only. Booking and other data changes are blocked.', flush=True)

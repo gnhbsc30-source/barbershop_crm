@@ -309,8 +309,8 @@ def test_launcher_refuses_ambiguous_storage(tmp_path, monkeypatch, capsys, probl
         db.write_bytes(original.read_bytes())
         db.chmod(0o600)
     elif problem == 'wrong-marker':
-        identity, _ = marker.read_text().split()
-        marker.write_text(f'{identity} {"0" * 64}\n')
+        identity, _, kind = marker.read_text().split()
+        marker.write_text(f'{identity} {"0" * 64} {kind}\n')
 
     def contents():
         return {item.name: item.read_bytes() for item in storage.iterdir()} if storage.exists() else None
