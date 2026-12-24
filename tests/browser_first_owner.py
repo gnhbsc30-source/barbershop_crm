@@ -49,6 +49,8 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                     expect(page.get_by_role('heading',name='הגדרות המספרה')).to_be_visible()
                 enter()
                 draft_url=page.url
+                calendar_url=draft_url.replace('/owner/setup','/owner/calendar')
+                booking_day_url=calendar_url+'?date=2027-01-04'
                 page.get_by_label('כן, ליצור כרטיס ספר לחשבון שלי').check()
                 page.get_by_label('שם ציבורי בכרטיס הספר').fill('ספר דמו')
                 page.get_by_label('שם המספרה',exact=True).fill('מספרת דמו חדשה')
@@ -60,6 +62,7 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                 expect(page.get_by_label('שם הספר',exact=True)).to_have_value('ספר דמו')
                 expect(page.get_by_label('שם המספרה',exact=True)).to_have_value('מספרת דמו חדשה')
                 page.get_by_role('button',name='יציאה',exact=True).click()
+                expect(page.get_by_role('heading',name='כניסה לסביבת פיתוח')).to_be_visible()
                 enter()
                 assert page.url==draft_url
                 expect(page.get_by_label('שם הספר',exact=True)).to_have_count(1)
@@ -89,6 +92,7 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                     guest_url=origin+f"/b/{row['slug']}/book/barber/{row['staff_id']}"
                 # End owner session before taking the guest's public entry point.
                 page.get_by_role('button',name='יציאה',exact=True).click()
+                expect(page.get_by_role('heading',name='כניסה לסביבת פיתוח')).to_be_visible()
                 page.goto(guest_url)
                 page.get_by_role('button',name='קביעת תור בלי הרשמה').click()
                 page.get_by_role('checkbox',name='תספורת').check()
@@ -100,13 +104,39 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                 page.get_by_label('טלפון',exact=True).fill('0505550101')
                 page.get_by_role('button',name='אישור וקביעת תור').click()
                 expect(page.get_by_role('heading',name='התור נקבע')).to_be_visible()
+                with closing(database.open_development_database(app.state.auth_database_path)) as db:
+                    bookings=[dict(row) for row in db.execute('SELECT * FROM appointments')]
+                    assert len(bookings)==1
+                    booking=bookings[0]
                 page.goto(origin+'/first-owner')
                 page.get_by_label('דוא״ל סינתטי').fill('browser@example.test')
                 page.get_by_role('button',name='קבלת קוד דמו').click()
                 page.get_by_label('קוד חד־פעמי').fill(page.get_by_role('status').inner_text().split()[-1])
                 page.get_by_role('button',name='אימות וכניסה').click()
-                page.goto(draft_url.replace('/owner/setup','/owner/calendar')+'?date=2027-01-04')
+                # Wait for the application's asynchronous sign-in redirect before
+                # requesting a dated deep link.
+                expect(page).to_have_url(calendar_url)
+                expect(page.get_by_role('heading',name='יומן תורים',exact=True)).to_be_visible()
+                date_input=page.get_by_label('תאריך ביומן',exact=True)
+                date_input.fill('2027-01-04')
+                expect(date_input).to_have_value('2027-01-04')
+                entry=page.locator(f'[data-appointment-id="{booking["id"]}"]')
+                expect(entry).to_have_count(1)
+                expect(entry).to_be_visible()
+                expect(entry).to_contain_text('אורח סינתטי')
                 expect(page.get_by_text('אורח סינתטי',exact=True).first).to_be_visible()
+                page.goto(booking_day_url)
+                page.reload()
+                expect(page).to_have_url(booking_day_url)
+                expect(date_input).to_have_value('2027-01-04')
+                expect(entry).to_have_count(1)
+                expect(entry).to_be_visible()
+                expect(entry).to_contain_text('אורח סינתטי')
+                expect(entry).to_contain_text('תספורת')
+                expect(entry).to_contain_text(booking['start_datetime'][11:16])
+                expect(page.get_by_text('אורח סינתטי',exact=True).first).to_be_visible()
+                with closing(database.open_development_database(app.state.auth_database_path)) as db:
+                    assert [dict(row) for row in db.execute('SELECT * FROM appointments')]==[booking]
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             finally:
                 chromium.close()
