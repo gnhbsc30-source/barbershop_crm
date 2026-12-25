@@ -27,7 +27,7 @@ function friendly(failure: unknown) {
     if (failure.message === 'INVALID_GUEST_NAME') return 'השם לא תקין. אפשר לתקן אותו ולנסות שוב.';
     if (failure.message === 'BOOKING_QUOTE_CHANGED') return 'המחיר או משך השירות השתנו. יש לבחור שעה ולבדוק את הפרטים שוב.';
     if (failure.message === 'APPOINTMENT_UNAVAILABLE') return 'השעה כבר לא פנויה. אפשר לבחור שעה אחרת.';
-    if (failure.message === 'CUSTOMER_BOOKING_NOT_OPEN') return 'המספרה עדיין לא פתחה הזמנות.';
+    if (failure.message === 'CUSTOMER_BOOKING_NOT_OPEN') return 'כרגע אי אפשר להזמין תורים חדשים דרך הקישור.';
     if (failure.message === 'PAST_DATETIME' || failure.message === 'BOOKING_WINDOW_EXCEEDED') return 'התאריך מחוץ לטווח ההזמנות.';
     if (failure.status === 429) return 'יש עומס על מערכת ההזמנות. אפשר לנסות שוב בעוד דקה.';
     if (failure.status === 404) return 'הקישור לספר הזה לא זמין.';

@@ -13,11 +13,12 @@ import {useOwnerCalendarData} from './owner-calendar-data';
 export type OwnerCalendarView = {date: string; range: number; staff?: ResourceId};
 
 type Props = {
+  readOnly: boolean;
   slug: string; base: string; navigate: (target: string) => void; initialDay: string; today: string; csrf: string; onSessionLost: () => void;
   initialView?: OwnerCalendarView; onViewChange: (view: OwnerCalendarView) => void;
 };
 
-export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, onSessionLost, initialView, onViewChange}: Props) {
+export function OwnerCalendar({readOnly, slug, base, navigate, initialDay, today, csrf, onSessionLost, initialView, onViewChange}: Props) {
   const [view, setView] = useState<OwnerCalendarView>(() => initialView ?? {date: initialDay, range: 1});
   const {date, range, staff} = view;
   function change(patch: Partial<OwnerCalendarView>) {
@@ -30,10 +31,10 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
   return <section className="owner-panel" aria-labelledby="owner-calendar-title">
     <header className="owner-heading">
       <div><h2 id="owner-calendar-title">יומן תורים</h2><p>התורים של המספרה, לפי תאריך ואיש צוות.</p></div>
-      <OwnerLink className="owner-link-button" base={base} target={'owner/book?date=' + (validDay(date) ? date : initialDay)}
-        navigate={navigate}>קביעת תור חדש</OwnerLink>
+      {!readOnly && <OwnerLink className="owner-link-button" base={base} target={'owner/book?date=' + (validDay(date) ? date : initialDay)}
+        navigate={navigate}>קביעת תור חדש</OwnerLink>}
     </header>
-    <OwnerCancellation slug={slug} base={base} navigate={navigate} csrf={csrf} onSessionLost={onSessionLost}/>
+    {!readOnly && <OwnerCancellation slug={slug} base={base} navigate={navigate} csrf={csrf} onSessionLost={onSessionLost}/>}
     <div className="owner-controls">
       <label>תאריך ביומן<input type="date" value={date} onChange={event => change({date: event.target.value})}/></label>
       <label>טווח תצוגה<select value={range} onChange={event => change({range: Number(event.target.value)})}><option value={1}>יום</option><option value={7}>שבעה ימים</option></select></label>
@@ -47,7 +48,7 @@ export function OwnerCalendar({slug, base, navigate, initialDay, today, csrf, on
       <button type="button" onClick={() => change({date: today, range: 1})}>היום</button>
       <button type="button" disabled={!validDay(next) || !validDay(shiftDay(next, range))} onClick={() => change({date: next})}>הבא</button>
     </div>
-    <OwnerBarberLinks base={base} slug={slug} onSessionLost={onSessionLost}/>
+    {!readOnly && <OwnerBarberLinks base={base} slug={slug} onSessionLost={onSessionLost}/>}
     {options.error !== undefined && <OwnerError message="לא ניתן לטעון את רשימת אנשי הצוות. אפשר להציג את היומן ללא סינון." retry={options.reload}/>}
     {validDay(next) ?
       <CalendarResults key={[date, next, staff].join('|')} slug={slug} base={base} navigate={navigate} date={date}

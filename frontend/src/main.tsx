@@ -9,6 +9,7 @@ import {GuestBooking, pendingGuestAttempt} from './guest-booking';
 import type {Staff} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
+import {StaffJoin} from './staff-invite';
 import {OwnerTeam} from './owner-team';
 import {StaffCalendar} from './staff-calendar';
 import type {OwnerCalendarView} from './owner-calendar';
@@ -19,15 +20,17 @@ import {OwnerLink} from './owner-navigation';
 import {beginOwnerAttempt, clearOwnerAttempt, OwnerRecovery, ownerAttemptScope, pendingOwnerAttempt} from './owner-recovery';
 import {businessDay, validDay} from './owner-date';
 import './style.css';
+import {FirstOwner} from './first-owner';
 
 type Identity = Session | null | undefined;
-type Business = {status: 'ready'; name: string} | {status: 'missing' | 'error'};
+type Business = {status: 'ready'; name: string; inspection?: boolean} | {status: 'missing' | 'error'};
 type Tenant = {session: Session; status: 'ready' | 'mismatch' | 'error'};
 
 function App() {
   const [session, setSession] = useState<Identity>(undefined);
   const [business, setBusiness] = useState<Business>();
   const [tenant, setTenant] = useState<Tenant>();
+  const [staffCode, setStaffCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [retryDelay, setRetryDelay] = useState(0);
@@ -58,6 +61,7 @@ function App() {
   const bookingGuard = useRef<string | null>(null);
   const needsBookingCheck = !!session && bookingGuard.current === session.csrf_token;
   const loseSession = useCallback(() => {
+    setStaffCode('');
     ownerCalendarView.current = undefined;
     ownerAttemptInFlight.current = undefined;
     setLogoutPending(false);
@@ -67,9 +71,9 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    api<{display_name: string}>('/public/businesses/' + encodeURIComponent(slug), {signal: controller.signal})
+    api<{display_name: string; inspection?: boolean}>('/public/businesses/' + encodeURIComponent(slug), {signal: controller.signal})
       .then(
-        value => setBusiness({status: 'ready', name: value.display_name}),
+        value => setBusiness({status: 'ready', name: value.display_name, inspection: value.inspection}),
         failure => {
           if (!controller.signal.aborted) setBusiness({
             status: failure instanceof ApiError && failure.status === 404 ? 'missing' : 'error',
@@ -230,6 +234,7 @@ function App() {
 
   async function logout() {
     if (!session || actionPending.current) return;
+    setStaffCode('');
     bookingGuard.current = null;
     setGuestOpen(undefined);
     ownerAttemptInFlight.current = undefined;
@@ -279,6 +284,7 @@ function App() {
   const guarded = page !== '' && page !== 'login';
   const matched = session && tenant?.session === session ? tenant.status : undefined;
   const allowedRole = owner ? 'OWNER' : page === 'staff/calendar' ? 'STAFF' : 'CUSTOMER';
+  const inspection = business?.status === 'ready' && business.inspection === true;
   const booking = page === 'book' || page === 'book/availability' || !!barberRoute;
   const detailId = /^(?:owner\/)?appointments\/(.+)$/.exec(page)?.[1];
   let validDetail = true;
@@ -288,13 +294,17 @@ function App() {
 
   return <main>
     <header className="site-header">
+      <FirstOwnerEntry/>
       <h1 ref={heading} tabIndex={-1}><bdi>{business?.status === 'ready' ? business.name : 'מספרה'}</bdi></h1>
       {session && <button type="button" disabled={busy} onClick={logout}>יציאה</button>}
     </header>
+    {inspection && <p role="status">עותק משוחזר לצפייה בלבד. ההזמנות סגורות.</p>}
+    {staffCode && <label>קוד גישה לדמו — שמרו לכניסה חוזרת<textarea readOnly dir="ltr" value={staffCode}/></label>}
     {error && <p role="alert">{error}</p>}
     {!business ? <p role="status">טוענים את פרטי המספרה…</p>
       : business.status === 'missing' ? <p role="alert">המספרה לא נמצאה.</p>
       : business.status === 'error' ? <p role="alert">לא ניתן לטעון את פרטי המספרה.</p>
+      : inspection && (booking || page === 'book/review' || page === 'staff/join') ? <a href={base}>חזרה לדף המספרה</a>
       : barberHandle && !barber && !needsBookingCheck ? <p role="status">טוענים את קישור הספר…</p>
       : barberHandle && barber?.failure && !needsBookingCheck && !pendingGuest ? <section>
         <p role="alert">{barber.failure === 'missing' ? 'הקישור לספר הזה לא זמין.' : 'לא ניתן לטעון את קישור הספר כרגע.'}</p>
@@ -310,6 +320,7 @@ function App() {
             sessionChannel.current?.postMessage('changed');
             restore(true);
           }}/>
+      : page === 'staff/join' ? <StaffJoin slug={slug} onAccepted={value => {setSession(value); sessionChannel.current?.postMessage('changed'); navigate('staff/calendar');}} onCode={setStaffCode}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
       : !session ? <form onSubmit={login}>
         {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}
@@ -331,29 +342,32 @@ function App() {
         <nav aria-label="ניווט ראשי">
           {session.principal.role === 'CUSTOMER' ? <>
             <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
-            <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>
+            {!inspection && <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>}
             <a href={base + '/appointments'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>התורים שלי</a>
           </> : session.principal.role === 'STAFF' ?
             <a href={base + '/staff/calendar'}>היומן שלי</a>
           : <>
             <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
             <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
-            <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
-            <OwnerLink base={base} target="owner/team" navigate={navigateOwner}>צוות והרשאות</OwnerLink>
+            {!inspection && <>
+              <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
+              <OwnerLink base={base} target="owner/team" navigate={navigateOwner}>צוות והרשאות</OwnerLink>
+            </>}
             <OwnerLink base={base} target="owner/setup" navigate={navigateOwner}>הגדרות המספרה</OwnerLink>
           </>}
         </nav>
         {session.principal.role === 'STAFF' ?
-          <StaffCalendar key={session.principal.subject} slug={slug} today={ownerToday} csrf={session.csrf_token} onSessionLost={loseSession}/>
+          <StaffCalendar readOnly={inspection} key={session.principal.subject} slug={slug} today={ownerToday} csrf={session.csrf_token} onSessionLost={loseSession}/>
           : booking ? <Customer key={bookingHistoryRevision + ':' + (barberHandle ?? '')} slug={slug}
           barber={barber?.staff} availability={page === 'book/availability' || !!barberRoute?.[2]} navigate={navigate}
           onSessionLost={loseSession} csrfToken={session.csrf_token} needsBookingCheck={needsBookingCheck}
           onBookingGuard={active => { bookingGuard.current = active ? session.csrf_token : null; }}/>
-          : page === 'appointments' ? <CustomerAppointments slug={slug} csrfToken={session.csrf_token} onSessionLost={loseSession} resumeBooking={needsBookingCheck ? () => {
+          : page === 'appointments' ? <CustomerAppointments slug={slug} csrfToken={session.csrf_token} onSessionLost={loseSession} resumeBooking={!inspection && needsBookingCheck ? () => {
             bookingGuard.current = null;
             navigate('book');
           } : undefined}/>
-          : ownerScope && ownerAttempt && ownerAttemptInFlight.current !== ownerAttempt ?
+          : inspection && (page === 'owner/team' || page.startsWith('owner/book')) ? null
+          : !inspection && ownerScope && ownerAttempt && ownerAttemptInFlight.current !== ownerAttempt ?
             <OwnerRecovery key={ownerScope + ownerAttempt} slug={slug} csrf={session.csrf_token}
               attempt={ownerAttempt} onSessionLost={loseSession} onDone={result => {
                 clearOwnerAttempt(ownerScope, ownerAttempt);
@@ -363,10 +377,10 @@ function App() {
                 } else navigate('owner/calendar');
               }}/>
           : page === 'owner/team' ? <OwnerTeam key={ownerRouteRevision} slug={slug} csrf={session.csrf_token} onSessionLost={loseSession}/>
-          : page === 'owner/setup' ? <OwnerSetup key={ownerRouteRevision} slug={slug} csrf={session.csrf_token}
+          : page === 'owner/setup' ? <OwnerSetup readOnly={inspection} key={ownerRouteRevision} slug={slug} csrf={session.csrf_token}
             onSessionLost={loseSession} onPublished={name => setBusiness({status:'ready',name})}/>
           : page === 'owner/calendar' ?
-            <OwnerCalendar key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
+            <OwnerCalendar readOnly={inspection} key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} initialDay={ownerDay} today={ownerToday}
               csrf={session.csrf_token} onSessionLost={loseSession} initialView={initialCalendarView}
               onViewChange={view => {
                 if (ownerScope) ownerCalendarView.current = {scope: ownerScope, route: ownerRouteRevision, view};
@@ -389,7 +403,7 @@ function App() {
                 navigate('owner/appointments/' + appointment.appointment_id + '?date=' + appointment.start_datetime.slice(0, 10));
               }}/>
           : owner && detailId ?
-            <OwnerDetail key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} id={resourceId(detailId)} day={ownerDay}
+            <OwnerDetail readOnly={inspection} key={ownerRouteRevision} slug={slug} base={base} navigate={navigateOwner} id={resourceId(detailId)} day={ownerDay}
               newlySaved={ownerSaved?.id === detailId && ownerSaved?.token === session.csrf_token}
               csrf={session.csrf_token} onSessionLost={loseSession}/>
           : guarded && <section>
@@ -400,4 +414,10 @@ function App() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(window.location.pathname === '/first-owner' ? <FirstOwner /> : <App />);
+
+function FirstOwnerEntry() {
+  const [enabled,setEnabled] = useState(false);
+  useEffect(()=>{api('/first-owner/enabled').then(()=>setEnabled(true),()=>{});},[]);
+  return enabled ? <a href="/first-owner">כניסת בעלים בדמו</a> : null;
+}

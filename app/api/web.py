@@ -14,7 +14,7 @@ WEB_BUILD = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 WEB_ROUTE = re.compile(
     r"(?:login|book(?:/availability|/review|/barber/[1-9][0-9]{0,18}(?:/availability)?)?|appointments(?:/[1-9][0-9]{0,18})?"
-    r"|staff/calendar|owner/(?:setup|team|calendar|appointments/[1-9][0-9]{0,18}|book(?:/customer)?))"
+    r"|staff/(?:calendar|join)|owner/(?:setup|team|calendar|appointments/[1-9][0-9]{0,18}|book(?:/customer)?))"
 )
 
 
@@ -37,6 +37,12 @@ def install_web(app):
             raise HTTPException(503)
         return FileResponse(WEB_BUILD / "index.html", media_type="text/html")
 
+    async def first_owner_shell(request):
+        if not getattr(request.app.state, "first_owner_database", None):
+            raise HTTPException(404)
+        return FileResponse(WEB_BUILD / "index.html", media_type="text/html")
+
+    app.add_route("/first-owner", first_owner_shell, methods=["GET", "HEAD"])
     app.add_route("/web-assets/{asset_path:path}", asset, methods=["GET", "HEAD"])
     app.add_route("/b/{slug}", shell, methods=["GET", "HEAD"])
     app.add_route("/b/{slug}/{page:path}", shell, methods=["GET", "HEAD"])

@@ -3,10 +3,10 @@
 from datetime import datetime, timedelta
 import json
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 import unicodedata
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ValidationError, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.db import database, owner_setup as store, repositories
 from app.services import customer_cancellation
@@ -126,15 +126,25 @@ class DraftWrite(Strict):
 
 
 class Publish(Strict):
-    revision: int = Field(ge=1, lt=2**53 - 1)
+    action: Literal["apply", "open", "pause"] = "apply"
+    revision: int = Field(ge=0, lt=2**53 - 1)
     confirm: bool
 
 
+def _requires_apply(row, business_id, closed_business_id):
+    managed = business_id == closed_business_id or bool(row and row["first_opening"])
+    return managed and not (row and row["published_snapshot"])
+
+
 def customer_booking_open(connection, business_id, closed_business_id):
-    # Existing businesses are unaffected. First opening is opt-in for one provisioned local slug.
+    if database.inspection_mode.get():
+        return False
+    # Legacy rows retain their prior public state until the first explicit write.
+    enabled = store.booking_open(connection, business_id)
+    if enabled is not None:
+        return enabled
     row = store.read_setup(connection, business_id)
-    managed = business_id == closed_business_id or (row is not None and row["first_opening"])
-    return not managed or (row is not None and row["published_snapshot"] is not None)
+    return not _requires_apply(row, business_id, closed_business_id)
 
 
 class OwnerSetup:
@@ -170,6 +180,7 @@ class OwnerSetup:
             "revision": row["revision"] if row else 0,
             "configuration": config,
             "effective_overrides": self._effective_overrides(config),
+            "requires_apply": _requires_apply(row, self.business, self.closed_business),
             "open": customer_booking_open(self.db, self.business, self.closed_business),
             "policy": {
                 "booking_window_months": settings.get("booking_window_months", 3),
@@ -250,7 +261,23 @@ class OwnerSetup:
             raise SetupError("SETUP_CONFIRMATION_REQUIRED")
         with database.transaction(self.db):
             row = store.read_setup(self.db, self.business)
-            if not row or row["revision"] != data.revision:
+            if data.revision != (row["revision"] if row else 0):
+                raise SetupError("SETUP_REVISION_CHANGED")
+            was_open = customer_booking_open(self.db, self.business, self.closed_business)
+            if data.action != "apply":
+                opening = data.action == "open"
+                if opening == was_open:
+                    raise SetupError("SETUP_REVISION_CHANGED")
+                if opening:
+                    self._validate_opening(row)
+                if row:
+                    self.db.execute("UPDATE owner_setup SET revision=revision+1 WHERE business_id=?", (self.business,))
+                else:
+                    store.save(self.db, self.business, 1, store.configuration(self.db, self.business),
+                               None, first_opening=False)
+                store.set_booking_open(self.db, self.business, opening)
+                return self._view()
+            if not row:
                 raise SetupError("SETUP_REVISION_CHANGED")
             config = Configuration.model_validate_json(row["draft"])
             self._check_references(config)
@@ -268,4 +295,19 @@ class OwnerSetup:
                 raise SetupError("SETUP_NO_BOOKABLE_TIME")
             store.save(self.db, self.business, data.revision + 1, store.configuration(self.db, self.business),
                        store.managed_snapshot(self.db, self.business), first_opening=bool(row["first_opening"]))
+            store.set_booking_open(self.db, self.business, was_open)
             return self._view()
+
+    def _validate_opening(self, row):
+        # Validate canonical settings, never silently activate a later draft.
+        if _requires_apply(row, self.business, self.closed_business):
+            raise SetupError("SETUP_APPLY_REQUIRED")
+        try:
+            live = Configuration.model_validate(store.configuration(self.db, self.business))
+        except ValidationError:
+            raise SetupError("SETUP_APPLY_REQUIRED") from None
+        if not live.name or not live.phone:
+            raise SetupError("SETUP_NAME_AND_PHONE_REQUIRED")
+        now, _, latest = self.appointments.booking_policy_bounds(self.business)
+        if not self._has_slot(now, latest):
+            raise SetupError("SETUP_NO_BOOKABLE_TIME")

@@ -26,11 +26,11 @@ def item_summary(items):
 
 
 class CustomerBooking:
-    def __init__(self, connection, principal):
+    def __init__(self, connection, principal, *, check_booking=None):
         self.connection = connection
         self.principal = principal
         self.business_id = principal.business_id
-        self.appointments = AppointmentService(connection)
+        self.appointments = AppointmentService(connection, check_booking=check_booking)
 
     def services(self, staff_id=None):
         if staff_id is None:

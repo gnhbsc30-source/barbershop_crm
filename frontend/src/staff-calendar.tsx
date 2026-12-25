@@ -17,7 +17,7 @@ type Entry = {
 };
 type Page = {appointments: Entry[]; next_cursor: string | null};
 
-export function StaffCalendar({slug, today, csrf, onSessionLost}: {slug: string; today: string; csrf: string; onSessionLost: () => void}) {
+export function StaffCalendar({readOnly, slug, today, csrf, onSessionLost}: {readOnly: boolean; slug: string; today: string; csrf: string; onSessionLost: () => void}) {
   const [day, setDay] = useState(today);
   const [editing, setEditing] = useState<(Entry & {move_version: string})>();
   const [moveStatus, setMoveStatus] = useState('');
@@ -119,7 +119,7 @@ export function StaffCalendar({slug, today, csrf, onSessionLost}: {slug: string;
         <strong><bdi>{entry.customer_name}</bdi></strong>
         <span>{entry.service_names.join(' · ')}</span>
         <small>{statuses[entry.status] ?? 'סטטוס לא ידוע'}</small>
-        {entry.move_version && <button type="button" id={'staff-move-' + entry.appointment_id}
+        {!readOnly && entry.move_version && <button type="button" id={'staff-move-' + entry.appointment_id}
           onClick={() => {
             setMoveStatus('');
             if (entry.move_version) setEditing({...entry, move_version: entry.move_version});

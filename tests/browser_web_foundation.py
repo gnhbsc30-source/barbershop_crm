@@ -84,6 +84,19 @@ def test_chromium_web_foundation(two_businesses, monkeypatch):
             assert codes["CUSTOMER"] not in page.url
             session = next(cookie for cookie in page.context.cookies() if cookie["name"] == "barbershop_dev_session")
             assert session["httpOnly"] and session["sameSite"] == "Strict"
+            # Keep the authenticated fixture session and vary only the public inspection flag.
+            nav = page.get_by_role("navigation", name="ניווט ראשי")
+            booking = nav.get_by_role("link", name="קביעת תור", exact=True)
+            expect(booking).to_have_attribute("href", "/b/first/book")
+            public_path = "/api/v1/public/businesses/first"
+            business = client.get(public_path).json()
+            page.route(DEVELOPMENT_ORIGIN + public_path,
+                       lambda route: route.fulfill(json={**business, "inspection": True}), times=1)
+            visit("/b/first/appointments")
+            expect(page.get_by_text("עותק משוחזר לצפייה בלבד. ההזמנות סגורות.")).to_be_visible()
+            expect(nav.get_by_role("link", name="התורים שלי")).to_be_visible()
+            expect(nav.get_by_role("link", name="דף המספרה")).to_be_visible()
+            expect(booking).to_have_count(0)
             visit("/b/other/book")
             expect(page.get_by_role("alert")).to_contain_text("החיבור אינו מתאים")
             visit("/b/first/owner/calendar")

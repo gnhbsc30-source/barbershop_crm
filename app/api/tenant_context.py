@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from app.api.auth_dependencies import AuthHTTPError, require_authenticated_session
 from app.core.tenant_slugs import SLUG, public_business, public_display_name
 from app.db import repositories
-from app.db.database import open_development_database, read_snapshot
+from app.db.database import inspection_mode, open_development_database, read_snapshot
 
 
 router = APIRouter(prefix="/api/v1")
@@ -44,7 +44,10 @@ def _no_query(request: Request):
 def business_identity(slug: str, request: Request):
     with closing(open_development_database(request.app.state.auth_database_path)) as connection:
         business = _find(request, connection, slug)
-        return {"slug": slug, "display_name": public_display_name(business)}
+        identity = {"slug": slug, "display_name": public_display_name(business)}
+        if inspection_mode.get():
+            identity["inspection"] = True
+        return identity
 
 
 @router.get("/public/businesses/{slug}/barbers/{handle}", dependencies=[Depends(_no_query)])

@@ -24,8 +24,10 @@ def validate_local_startup(path: Path, environment: str):
 
 
 class LoopbackSecurityMiddleware:
-    def __init__(self, app):
+    def __init__(self, app, origin=DEVELOPMENT_ORIGIN):
         self.app = app
+        self.origin = origin
+        self.host = origin.removeprefix("http://")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -46,16 +48,16 @@ class LoopbackSecurityMiddleware:
             loopback = ip_address(scope["client"][0]).is_loopback
         except (ValueError, KeyError, TypeError, IndexError):
             loopback = False
-        if headers.getlist("host") != [DEVELOPMENT_HOST]:
+        if headers.getlist("host") != [self.host]:
             code, status = "INVALID_HOST", 400
         elif not loopback or scope.get("scheme") != "http":
             code = "LOCAL_ACCESS_ONLY"
-        elif headers.getlist("origin") and headers.getlist("origin") != [DEVELOPMENT_ORIGIN]:
+        elif headers.getlist("origin") and headers.getlist("origin") != [self.origin]:
             code = "ORIGIN_REJECTED"
         elif scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
-            if headers.getlist("origin") != [DEVELOPMENT_ORIGIN]:
+            if headers.getlist("origin") != [self.origin]:
                 code = "ORIGIN_REJECTED"
-            elif scope["path"] == LOGIN_PATH:
+            elif scope["path"] == LOGIN_PATH or scope["path"] in ("/api/v1/first-owner/code", "/api/v1/first-owner/verify"):
                 if headers.getlist("x-csrf-protection") != ["1"]:
                     code = "CSRF_FAILED"
                 elif len(headers.getlist("content-type")) != 1 or headers["content-type"].split(";")[0].strip().lower() != "application/json":

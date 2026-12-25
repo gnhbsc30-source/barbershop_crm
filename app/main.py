@@ -27,6 +27,8 @@ app.include_router(customer_router)
 app.include_router(guest_router)
 app.include_router(owner_router)
 app.include_router(owner_setup_router)
+from app.api.staff_invites import router as staff_invites_router
+app.include_router(staff_invites_router)
 app.include_router(staff_router)
 
 

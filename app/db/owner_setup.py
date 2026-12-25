@@ -40,6 +40,29 @@ def save(connection, business_id, revision, draft, snapshot, *, first_opening):
           json.dumps(snapshot, ensure_ascii=False) if snapshot is not None else None, first_opening))
 
 
+CREATE_GATE = """
+CREATE TABLE IF NOT EXISTS public_booking_gate (
+    business_id INTEGER PRIMARY KEY REFERENCES owner_setup(business_id),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+)
+"""
+
+
+def booking_open(connection, business_id):
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_booking_gate'").fetchone():
+        return None
+    row = connection.execute("SELECT enabled FROM public_booking_gate WHERE business_id=?", (business_id,)).fetchone()
+    return bool(row[0]) if row else None
+
+
+def set_booking_open(connection, business_id, enabled):
+    connection.execute(CREATE_GATE)
+    connection.execute("""
+        INSERT INTO public_booking_gate (business_id, enabled) VALUES (?,?)
+        ON CONFLICT(business_id) DO UPDATE SET enabled=excluded.enabled
+    """, (business_id, enabled))
+
+
 def overrides(connection, business_id):
     # Rows with preserved staff-specific terms may be reinstated by a draft assignment.
     return _rows(connection, """SELECT service_id, staff_id, duration_minutes, price

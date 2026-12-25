@@ -61,4 +61,4 @@ async def save_setup(request: Request, context=Depends(csrf_owner)):
 @router.post("/setup/publish")
 async def publish_setup(request: Request, context=Depends(csrf_owner)):
     publish = await read_customer_body(request, Publish, unique_members=True)
-    return await run_in_threadpool(execute, request, context, lambda setup: setup.publish(publish), scheduling=True)
+    return await run_in_threadpool(execute, request, context, lambda setup: setup.publish(publish), scheduling=publish.action != "pause")

@@ -206,3 +206,15 @@ def test_guest_booking_does_not_bypass_first_opening(two_businesses, guest_clock
         assert rejected.json()["error"]["code"] == "CUSTOMER_BOOKING_NOT_OPEN"
     assert get_customers(path) == before
     assert not get_appointments(path)
+
+
+def test_legacy_salon_accepts_booking_with_gate_only_for_another_salon(two_businesses, guest_clock):
+    from app.db import owner_setup
+    path, _ = two_businesses
+    with closing(open_development_database(path)) as db, db:
+        owner_setup.save(db, 2, 1, {}, None, first_opening=True)
+        owner_setup.set_booking_open(db, 2, False)
+    with browser() as client:
+        response = client.post(ROOT + '/booking', headers=HEADERS, json=quote_payload(client))
+        assert response.status_code == 201
+    assert get_appointments(path)[0][0] == 1

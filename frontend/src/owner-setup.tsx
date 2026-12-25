@@ -1,3 +1,4 @@
+import {OwnerCard} from './first-owner';
 import {useEffect, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
 import {ApiError} from './api';
@@ -8,7 +9,7 @@ type Staff = {key: string; name: string; active: boolean; hours: Span[]; breaks:
 type Service = {key: string; name: string; active: boolean; duration: number; cents: number; staff: string[]};
 type Block = {staff: string | null; reason: string; start: string; end: string};
 type Configuration = {name: string; phone: string; hours: Span[]; staff: Staff[]; services: Service[]; blocks: Block[]};
-type Setup = {revision: number; configuration: Configuration; open: boolean;
+type Setup = {revision: number; configuration: Configuration; open: boolean; requires_apply: boolean;
   effective_overrides: {staff_key: string; service_key: string; duration_minutes: number; price: string}[];
   policy: {booking_window_months: number; cancellation_cutoff_hours: number; allow_customer_cancel: boolean; rescheduling_cutoff_hours: number}};
 const cutoff = (hours: number) => hours ? 'לפחות ' + hours + ' שעות לפני התור' : 'לפני תחילת התור';
@@ -38,6 +39,7 @@ function Spans({title, value, onChange, weekly = false}: {
 function SetupNotice({error}: {error: {code:string; conflicts:string[]}}) {
   const display: Record<string, string> = {
     SETUP_REVISION_CHANGED: 'ההגדרות השתנו בחלון אחר. פתחו מחדש לפני שמירה כדי שלא לדרוס אותן.',
+    SETUP_APPLY_REQUIRED: 'כדי לפתוח את הקישור יש להפעיל תחילה הגדרות תקינות.',
     SETUP_NAME_AND_PHONE_REQUIRED: 'לפני פתיחת הזמנות יש להזין שם וטלפון של המספרה.',
     SETUP_NO_BOOKABLE_TIME: 'לא נמצאה שעה זמינה. בדקו שעות, שיבוץ ספר לשירות, הפסקות וחסימות.',
     SETUP_SCHEDULE_CONFLICT: 'ההגדרות החדשות מתנגשות עם תור קיים. עריכת השעות לא הופעלה והתורים לא השתנו.',
@@ -52,12 +54,14 @@ function SetupNotice({error}: {error: {code:string; conflicts:string[]}}) {
   </div>;
 }
 
-export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
-  slug: string; csrf: string; onSessionLost: () => void; onPublished: (name: string) => void;
+export function OwnerSetup({readOnly, slug, csrf, onSessionLost, onPublished}: {
+  readOnly: boolean; slug: string; csrf: string; onSessionLost: () => void; onPublished: (name: string) => void;
 }) {
   const [setup, setSetup] = useState<Setup>();
   const [value, setValue] = useState<Configuration>();
+  const [cardBusy, setCardBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [reconciled, setReconciled] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -80,12 +84,13 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
   // The protected screen remounts for a session or tenant change.
   }, [slug, csrf, onSessionLost]);
   const change = (next: Configuration) => {
-    setValue(next); setDirty(true); setConfirm(false); setNotice(''); setError(undefined);
+    setValue(next); setDirty(true); setConfirm(false); setReconciled(false); setNotice(''); setError(undefined);
   };
 
-  async function write(action: 'draft' | 'publish') {
-    if (!setup || !value || operation.current) return;
-    if (action === 'publish' && (!confirm || dirty || setup.revision === 0)) return;
+  async function write(action: 'draft' | 'apply' | 'open' | 'pause') {
+    if (readOnly || !setup || !value || operation.current || cardBusy) return;
+    if (action === 'apply' && (!confirm || dirty || setup.revision === 0)) return;
+    if (action === 'open' && (!reconciled || dirty || setup.open)) return;
     if (action === 'draft' && value.services.some(row => !Number.isSafeInteger(row.cents))) {
       setError({code:'INVALID_REQUEST',conflicts:[]}); return;
     }
@@ -95,11 +100,16 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
     try {
       const {value: result} = await ownerRequest<Setup>(slug, action === 'draft' ? '/setup' : '/setup/publish', request.signal,
         action === 'draft' ? {method:'PATCH',csrf,payload:{revision:setup.revision,configuration:value}}
-          : {method:'POST',csrf,payload:{revision:setup.revision,confirm:true}});
+          : {method:'POST',csrf,payload:{revision:setup.revision,action,confirm:true}});
       if (request.signal.aborted) return;
-      setValue(result.configuration); setSetup(result); setDirty(false); setConfirm(false);
-      if (action === 'publish') onPublished(result.configuration.name);
-      setNotice(action === 'draft' ? 'הטיוטה נשמרה. הזמינות ללקוחות לא השתנתה.' : 'ההגדרות הופעלו והזמנת תורים פתוחה.');
+      if (action !== 'pause') {setValue(result.configuration); setDirty(false);}
+      setSetup(result); setConfirm(false); setReconciled(false);
+      if (action === 'apply') onPublished(result.configuration.name);
+      setNotice(action === 'draft' ? 'הטיוטה נשמרה. הזמינות ללקוחות לא השתנתה.'
+        : action === 'pause' ? 'הקישור הושהה. התורים הקיימים נשמרו.'
+        : action === 'open' ? 'הזמנת תורים פתוחה.'
+        : result.open ? 'ההגדרות הופעלו והזמנת תורים פתוחה.'
+        : 'ההגדרות הופעלו. הקישור נשאר סגור. אפשר להזין תורים ביומן.');
     } catch (failure) {report(failure, request);}
     finally {
       if (operation.current === request) operation.current = null;
@@ -108,12 +118,22 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
   }
   return <section className="owner-setup owner-panel">
     <h2>הגדרות המספרה</h2>
+    {!readOnly && <OwnerCard csrf={csrf} dirty={dirty} blocked={dirty || busy || !setup} onBusy={setCardBusy} onSaved={() => window.location.reload()}/>}
     {error && <SetupNotice error={error}/>}
     {notice && <p role="status">{notice}</p>}
     {!value || !setup ? !error && <p role="status">טוענים הגדרות…</p> : <>
-      <p>{setup.open ? 'קבלת תורים פתוחה. שינויים בטיוטה אינם משנים את הזמינות עד להפעלה.' : 'המספרה עדיין לא פתוחה לקבלת תורים.'}</p>
+      <p>{setup.open ? 'קבלת תורים פתוחה. שינויים בטיוטה אינם משנים את הזמינות עד להפעלה.' : 'הקישור סגור להזמנות חדשות.'}</p>
+      {!readOnly && <fieldset disabled={busy || cardBusy}><legend>הזמנות דרך הקישור</legend>
+        {setup.open ? <button type="button" onClick={() => void write('pause')}>השהיית הזמנות</button>
+          : setup.requires_apply ? <p>שמרו והפעילו את ההגדרות תחילה.</p> : <>
+            <p>הפתיחה משתמשת בהגדרות שהופעלו בלבד. לפני הפתיחה הזינו ביומן את כל התורים שכבר הובטחו.</p>
+            <label><input type="checkbox" disabled={dirty} checked={reconciled} onChange={e => setReconciled(e.target.checked)}/>
+              בדקתי ידנית שכל ההתחייבויות החיצוניות מעודכנות ביומן ואני מאשר לפתוח את הקישור</label>
+            <button type="button" disabled={dirty || !reconciled} onClick={() => void write('open')}>פתיחת הזמנות</button>
+          </>}
+      </fieldset>}
       <form onSubmit={(event: FormEvent) => {event.preventDefault(); void write('draft');}}>
-        <fieldset disabled={busy}><legend>הקמה וניהול</legend>
+        <fieldset disabled={readOnly || busy || cardBusy}><legend>הקמה וניהול</legend>
           <label>שם המספרה <input value={value.name} maxLength={120} onChange={e => change({...value,name:e.target.value})}/></label>
           <label>טלפון המספרה <input value={value.phone} dir="ltr" type="tel" maxLength={24} onChange={e => change({...value,phone:e.target.value})}/></label>
           <Spans title="שעות העסק" weekly value={value.hours} onChange={hours => change({...value,hours})}/>
@@ -182,11 +202,11 @@ export function OwnerSetup({slug, csrf, onSessionLost, onPublished}: {
           <button type="submit">שמירת טיוטה</button>
         </fieldset>
       </form>
-      <fieldset disabled={busy || dirty || setup.revision === 0}><legend>הפעלת ההגדרות</legend>
+      {!readOnly && <fieldset disabled={busy || cardBusy || dirty || setup.revision === 0}><legend>הפעלת ההגדרות</legend>
         {dirty && <p>כדי להפעיל, שמרו קודם את הטיוטה.</p>}
         <label><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)}/> אני מאשר להפעיל את ההגדרות להזמנות</label>
-        <button type="button" disabled={!confirm} onClick={() => void write('publish')}>{setup.open ? 'הפעלת שינויים' : 'פתיחת הזמנות'}</button>
-      </fieldset>
+        <button type="button" disabled={!confirm} onClick={() => void write('apply')}>{setup.open ? 'הפעלת שינויים' : 'החלת הגדרות ללא פתיחה'}</button>
+      </fieldset>}
     </>}
   </section>;
 }
