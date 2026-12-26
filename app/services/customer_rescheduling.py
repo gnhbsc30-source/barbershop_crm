@@ -30,8 +30,7 @@ def rescheduling_preview(business_id, customer_id, row, policy, now, *, clock_re
     return {"state": "available", "version": _version(business_id, customer_id, row)}
 
 
-def _validated_move(customer, appointment_id, version):
-    connection, business_id, customer_id = customer.connection, customer.business_id, customer.principal.customer_id
+def validate_move(connection, business_id, customer_id, appointment_id, version, *, now):
     rows = repositories.get_customer_appointment_rows(
         connection, business_id, customer_id, appointment_id=appointment_id, include_revision=True)
     if not rows:
@@ -43,7 +42,7 @@ def _validated_move(customer, appointment_id, version):
         raise AppointmentBookingError("APPOINTMENT_STATUS_FINAL")
     old_start = datetime.fromisoformat(row["start_datetime"])
     policy = customer_cancellation.cancellation_policy(connection, business_id)
-    if not policy.within_cutoff(old_start - customer_cancellation.cancellation_now()):
+    if not policy.within_cutoff(old_start - now()):
         raise AppointmentBookingError("CUSTOMER_RESCHEDULING_CLOSED")
 
     staff = repositories.get_staff(connection, business_id, row["staff_id"])
@@ -65,33 +64,56 @@ def _validated_move(customer, appointment_id, version):
 
 def available_reschedule_slots(customer, appointment_id, expected_version, day):
     with read_snapshot(customer.connection):
-        row, old_start, duration = _validated_move(customer, appointment_id, expected_version)
-        bounds = daily_slot_bounds(customer.appointments, customer.business_id, day)
-        _, slots = slots_for_booked_duration(customer.appointments, customer.business_id, day,
-            row["staff_id"], duration, bounds, exclude_id=appointment_id, exclude_start=old_start)
-        return {"slots": slots}
+        return slots_locked(customer.connection, customer.business_id, customer.principal.customer_id,
+                            customer.appointments, appointment_id, expected_version, day,
+                            now=customer_cancellation.cancellation_now)
+
+
+def slots_locked(connection, business_id, customer_id, appointments, appointment_id, expected_version, day, *, now):
+    row, old_start, duration = validate_move(connection, business_id, customer_id, appointment_id,
+                                               expected_version, now=now)
+    bounds = daily_slot_bounds(appointments, business_id, day)
+    _, slots = slots_for_booked_duration(appointments, business_id, day,
+        row["staff_id"], duration, bounds, exclude_id=appointment_id, exclude_start=old_start)
+    return {"slots": slots}
 
 
 def reschedule_customer_appointment(customer, appointment_id, expected_version, new_start):
-    connection, business_id, customer_id = customer.connection, customer.business_id, customer.principal.customer_id
-    with transaction(connection):
-        row, old_start, duration = _validated_move(customer, appointment_id, expected_version)
-        if new_start == old_start:
-            raise AppointmentBookingError("RESCHEDULE_UNCHANGED")
-        customer.appointments.validate_booking_policy(business_id=business_id, requested_start=new_start)
-        new_end = new_start + timedelta(minutes=duration)
-        if not AvailabilityEngine(connection).can_move_appointment(
-            business_id=business_id, staff_id=row["staff_id"], start=new_start, end=new_end,
-            appointment_id=appointment_id,
-        ):
-            raise AppointmentBookingError("APPOINTMENT_UNAVAILABLE")
+    with transaction(customer.connection):
+        move_locked(customer.connection, customer.business_id, customer.principal.customer_id, customer.appointments,
+                    appointment_id, expected_version, new_start, now=customer_cancellation.cancellation_now)
 
-        revision = next_revision(parse_revision(row["updated_at"]), datetime.now(timezone.utc).replace(tzinfo=None))
-        ensure_customer_reschedules(connection)
-        if not repositories.move_customer_appointment(connection, business_id, customer_id, appointment_id,
-                                                       start=new_start.isoformat(), end=new_end.isoformat(), revision=revision):
-            raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
-        repositories.record_customer_reschedule(
-            connection, business_id, appointment_id, row["staff_id"],
-            previous_start=row["start_datetime"], previous_end=row["end_datetime"],
-            new_start=new_start.isoformat(), new_end=new_end.isoformat())
+
+def move_locked(connection, business_id, customer_id, appointments, appointment_id, expected_version, new_start, *, now, authorize_commit=None):
+    """Shared move operation; authority established by caller inside the write transaction."""
+    if not connection.in_transaction:
+        raise RuntimeError("Rescheduling requires a write transaction")
+    row, old_start, duration = validate_move(connection, business_id, customer_id, appointment_id,
+                                               expected_version, now=now)
+    if new_start == old_start:
+        raise AppointmentBookingError("RESCHEDULE_UNCHANGED")
+    appointments.validate_booking_policy(business_id=business_id, requested_start=new_start)
+    new_end = new_start + timedelta(minutes=duration)
+    if not AvailabilityEngine(connection).can_move_appointment(
+        business_id=business_id, staff_id=row["staff_id"], start=new_start, end=new_end,
+        appointment_id=appointment_id,
+    ):
+        raise AppointmentBookingError("APPOINTMENT_UNAVAILABLE")
+
+    revision = next_revision(parse_revision(row["updated_at"]), datetime.now(timezone.utc).replace(tzinfo=None))
+    ensure_customer_reschedules(connection)
+    policy = customer_cancellation.cancellation_policy(connection, business_id)
+    appointments.validate_booking_policy(business_id=business_id, requested_start=new_start)
+    if authorize_commit is not None:
+        authorize_commit()
+    commit_now = now()
+    if not policy.within_cutoff(old_start - commit_now):
+        raise AppointmentBookingError("CUSTOMER_RESCHEDULING_CLOSED")
+    if not repositories.move_customer_appointment(connection, business_id, customer_id, appointment_id,
+                                                   start=new_start.isoformat(), end=new_end.isoformat(), revision=revision,
+                                                   guest_now=commit_now):
+        raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
+    repositories.record_customer_reschedule(
+        connection, business_id, appointment_id, row["staff_id"],
+        previous_start=row["start_datetime"], previous_end=row["end_datetime"],
+        new_start=new_start.isoformat(), new_end=new_end.isoformat())

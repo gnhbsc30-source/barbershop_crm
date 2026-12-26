@@ -114,7 +114,8 @@ def verify_sync(request,response,data):
             principal = resolve_principal(db, identity)
             fingerprint = credential_fingerprint(db.execute('SELECT password_hash FROM users WHERE id=?',(row['user_id'],)).fetchone()[0])
             setup = owner_setup.read_setup(db,row['business_id'])
-            target = '/b/' + row['slug'] + ('/owner/calendar' if setup['published_snapshot'] else '/owner/setup')
+            target = '/b/' + row['slug'] + ('/owner/calendar' if inspection and setup['published_snapshot']
+                else '/owner/dashboard' if setup['published_snapshot'] else '/owner/setup')
     issued = state.auth_sessions.create(principal,fingerprint,previous_token=request.cookies.get(SESSION_COOKIE))
     response.set_cookie(SESSION_COOKIE,issued.token,max_age=3600,path='/',httponly=True,samesite='strict')
     return {**session_response(issued.context).model_dump(), 'target':target}

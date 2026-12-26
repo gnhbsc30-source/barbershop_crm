@@ -10,7 +10,7 @@ type RescheduleNotice = {
   notice_id: ResourceId; appointment_id: ResourceId; staff_id: ResourceId;
   previous_start: string; previous_end: string; new_start: string; new_end: string;
 };
-type Panel = {cutoff_hours: number; enabled: boolean; reschedule_notices: RescheduleNotice[]; notices: {
+export type OwnerNoticePanel = {cutoff_hours: number; enabled: boolean; reschedule_notices: RescheduleNotice[]; notices: {
   appointment_id: ResourceId; start_datetime: string; cancelled_at: string;
 }[]};
 type Verification = {cutoff: number; acknowledged: boolean};
@@ -25,7 +25,7 @@ const messages: Record<Outcome, string> = {
 export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
   slug: string; base: string; navigate: (target: string) => void; csrf: string; onSessionLost: () => void;
 }) {
-  const [panel, setPanel] = useState<Panel>();
+  const [panel, setPanel] = useState<OwnerNoticePanel>();
   const [value, setValue] = useState<string>();
   const [loadError, setLoadError] = useState(false);
   const [feedback, setFeedback] = useState<Outcome | Verification>();
@@ -43,7 +43,7 @@ export function OwnerCancellation({slug, base, navigate, csrf, onSessionLost}: {
       if (active || document.visibilityState === 'hidden') return;
       const controller = new AbortController();
       active = controller;
-      ownerRequest<Panel>(slug, path, controller.signal).then(({value}) => {
+      ownerRequest<OwnerNoticePanel>(slug, path, controller.signal).then(({value}) => {
         if (!controller.signal.aborted) {
           setPanel(value);
           setLoadError(false);

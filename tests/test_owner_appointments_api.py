@@ -942,3 +942,29 @@ def test_status_is_tenant_scoped_and_rolls_back_unprepared_response(client, owne
         assert client.patch(url + "/status", headers=headers, json=payload).status_code == 500
     detail = client.get(url)
     assert detail.headers["etag"] == version and detail.json()["status"] == "BOOKED"
+
+
+def test_calendar_clock_metadata_is_additive_and_fail_closed_for_time_only(client,http_data,owner,monkeypatch):
+    from datetime import datetime, timezone
+    from app.core import booking_clock
+    from app.services import owner_appointments
+    path=http_data[0]
+    row=insert_appointment(path,"2027-01-04T10:00:00","2027-01-04T10:45:00")
+    class Frozen(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            value=cls(2027,1,4,8,15,0,123456,tzinfo=timezone.utc)
+            return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+    monkeypatch.setattr(owner_appointments,'datetime',Frozen)
+    monkeypatch.setattr(booking_clock,'scheduling_clock_ready',lambda zone:zone=='Asia/Jerusalem')
+    ready=client.get(CALENDAR).json()
+    assert ready['calendar_clock_ready'] is True
+    assert ready['calendar_as_of']=='2027-01-04T10:15:00.123456+02:00'
+    assert ready['appointments'][0]['appointment_id']==row
+    monkeypatch.setattr(booking_clock,'scheduling_clock_ready',lambda _:False)
+    result=client.get(CALENDAR)
+    assert result.status_code==200
+    assert result.json()=={**ready,'calendar_clock_ready':False,'calendar_as_of':None}
+    execute(path,"UPDATE businesses SET timezone='UTC' WHERE id=1")
+    monkeypatch.setattr(booking_clock,'scheduling_clock_ready',lambda zone:zone=='Asia/Jerusalem')
+    assert client.get(CALENDAR).json()=={**ready,'business_timezone':'UTC','calendar_clock_ready':False,'calendar_as_of':None}

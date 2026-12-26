@@ -34,7 +34,8 @@ AttemptKey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_
 _lock = Lock()
 _limits = {"read": 120, "book": 12, "resolve": 24, "claim": 30,
            "view-link": 30, "view-challenge": 60, "view-session": 600, "view-reader": 60,
-           "view-link-context": 10, "view-challenge-context": 10}
+           "view-link-context": 10, "view-challenge-context": 10,
+           "view-manage": 120, "view-manage-context": 20}
 # The supported launcher is loopback-only. Bound anonymous work for the whole
 # process; production needs its own distributed/per-client abuse controls.
 _budget = {}

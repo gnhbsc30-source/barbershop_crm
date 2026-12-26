@@ -19,7 +19,8 @@ export type Appointment = Staff & Omit<Terms, 'items'> & {
   status: 'BOOKED' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
 };
 export type Detail = Appointment & {customer_phone: string | null; notes: string | null};
-export type CalendarPage = {business_timezone: string; appointments: Appointment[]; next_cursor: string | null};
+export type CalendarPage = {business_timezone: string; appointments: Appointment[]; next_cursor: string | null;
+  calendar_clock_ready?: boolean; calendar_as_of?: string | null};
 export type Options = {services: Service[]; staff: Staff[]};
 export type CustomerChoice = {customer_id: ResourceId; name: string; phone: string | null};
 export type CustomerPage = {customers: CustomerChoice[]; next_after_id: ResourceId | null};

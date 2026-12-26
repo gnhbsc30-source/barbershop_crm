@@ -1,10 +1,12 @@
 """Tenant-scoped owner appointment reads and commands."""
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from secrets import compare_digest
 import hashlib
 import json
 
+from app.core import booking_clock
 from app.db import repositories, staff_moves
 from app.db.database import ensure_owner_booking_attempts, read_snapshot, transaction
 from app.exceptions.customer import CustomerAlreadyExistsError
@@ -42,7 +44,21 @@ class OwnerAppointments:
                 limit=limit + 1, after=after)
             appointments = self._with_items(rows[:limit])
             next_key = (appointments[-1]["start_datetime"], appointments[-1]["appointment_id"]) if len(rows) > limit else None
-            return business["timezone"], appointments, next_key
+            # Calendar reads remain available if scheduling clock validation
+            # fails. Time-relative dashboard hints use this same scoped read,
+            # not an assumed browser clock or a separate mutation policy.
+            ready = booking_clock.scheduling_clock_ready(business["timezone"])
+            as_of = None
+            if ready:
+                try:
+                    observed = datetime.now(ZoneInfo(business["timezone"]))
+                    if observed.utcoffset() is None:
+                        ready = False
+                    else:
+                        as_of = observed.isoformat(timespec="microseconds")
+                except (ValueError, OSError, KeyError, OverflowError):
+                    ready = False
+            return business["timezone"], appointments, next_key, ready, as_of
 
     def detail(self, appointment_id):
         with read_snapshot(self.connection):
@@ -233,7 +249,8 @@ class OwnerAppointments:
             utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
             repositories.update_owner_appointment_schedule(
                 self.connection, self.business_id, appointment_id, staff_id=staff_id,
-                start=start.isoformat(), end=end.isoformat(), revision=next_revision(revision, utc_now))
+                start=start.isoformat(), end=end.isoformat(), revision=next_revision(revision, utc_now),
+                guest_now=datetime.now())
             return prepare_response(*self._detail(appointment_id))
 
     def change_status(self, appointment_id, status, expected_etag, prepare_response):
@@ -258,7 +275,7 @@ class OwnerAppointments:
             repositories.update_owner_appointment_status(
                 self.connection, self.business_id, appointment_id, status=status,
                 cancelled_at=utc_now.isoformat(sep=" ", timespec="microseconds") if status == "CANCELLED" else None,
-                revision=next_revision(revision, utc_now))
+                revision=next_revision(revision, utc_now), guest_now=datetime.now())
             return prepare_response(*self._detail(appointment_id))
 
     def cancellation_panel(self):

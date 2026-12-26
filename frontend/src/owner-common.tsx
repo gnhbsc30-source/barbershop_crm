@@ -26,7 +26,7 @@ export function ownerError(error: unknown, fallback: string) {
   return messages[error.message] ?? fallback;
 }
 
-export function useOwnerRead<T>(slug: string, path: string | null, onSessionLost: () => void) {
+export function useOwnerRead<T>(slug: string, path: string | null, onSessionLost: () => void, verifyScope?: (signal:AbortSignal)=>Promise<boolean>) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{path: string; revision: number; data?: T; headers?: Headers; error?: unknown}>();
   useEffect(() => {
@@ -34,13 +34,20 @@ export function useOwnerRead<T>(slug: string, path: string | null, onSessionLost
     const request = new AbortController();
     ownerRequest<T>(slug, path, request.signal).then(({value, headers}) => {
       if (!request.signal.aborted) setResult({path, revision, data: value, headers});
-    }, error => {
+    }, async error => {
       if (request.signal.aborted) return;
-      if (error instanceof ApiError && error.status === 401) onSessionLost();
-      else setResult({path, revision, error});
+      if (error instanceof ApiError && (error.status === 401 || (verifyScope && [403,404].includes(error.status)))) {
+        setResult(undefined);onSessionLost();return;
+      }
+      if(verifyScope)setResult(undefined);
+      if(verifyScope&&!await verifyScope(request.signal)){
+        if(!request.signal.aborted){setResult(undefined);onSessionLost();}
+        return;
+      }
+      if(!request.signal.aborted)setResult({path, revision, error});
     });
     return () => request.abort();
-  }, [slug, path, revision, onSessionLost]);
+  }, [slug, path, revision, onSessionLost,verifyScope]);
   return {...(result?.path === path && result.revision === revision ? result : undefined),
     reload: () => setRevision(value => value + 1)};
 }

@@ -9,7 +9,7 @@ type Staff = {key: string; name: string; active: boolean; hours: Span[]; breaks:
 type Service = {key: string; name: string; active: boolean; duration: number; cents: number; staff: string[]};
 type Block = {staff: string | null; reason: string; start: string; end: string};
 type Configuration = {name: string; phone: string; hours: Span[]; staff: Staff[]; services: Service[]; blocks: Block[]};
-type Setup = {revision: number; configuration: Configuration; open: boolean; requires_apply: boolean;
+type Setup = {departure_supported?: boolean; live_bookable_staff_keys?: string[]; booking_stop_supported_staff_keys?: string[]; revision: number; configuration: Configuration; open: boolean; requires_apply: boolean;
   effective_overrides: {staff_key: string; service_key: string; duration_minutes: number; price: string}[];
   policy: {booking_window_months: number; cancellation_cutoff_hours: number; allow_customer_cancel: boolean; rescheduling_cutoff_hours: number}};
 const cutoff = (hours: number) => hours ? 'לפחות ' + hours + ' שעות לפני התור' : 'לפני תחילת התור';
@@ -46,6 +46,8 @@ function SetupNotice({error}: {error: {code:string; conflicts:string[]}}) {
     SETUP_UNKNOWN_OR_MISSING_RECORD: 'אחד הספרים או השירותים אינו תואם לטיוטה הנוכחית. פתחו מחדש.',
     INVALID_REQUEST: 'בדקו שערכי הטופס מלאים ותקינים, ושהשמות והשעות אינם מופיעים פעמיים.',
     REQUEST_TOO_LARGE: 'הטיוטה גדולה מהמגבלה של סביבת הפיתוח.',
+    SETUP_STAFF_NOT_ACTIVE: 'הספר אינו פעיל להזמנות בהגדרות הנוכחיות. פתחו מחדש.',
+    SETUP_STAFF_BOOKING_STOP_REQUIRES_SEPARATE_MEMBERSHIP: 'עצירת הזמנות בלבד אינה אפשרית בחשבון צוות ישן. החשבון וההזמנות לא שונו.',
     SETUP_REVIEW_LIMIT: 'היומן גדול מדי לאימות בטוח של השינוי בסביבת הדמו.',
   };
   return <div role="alert"><p>{display[error.code] ?? 'לא ניתן לאמת את הפעולה. פתחו את המסך מחדש כדי לבדוק מה נשמר.'}</p>
@@ -64,6 +66,7 @@ export function OwnerSetup({readOnly, slug, csrf, onSessionLost, onPublished}: {
   const [reconciled, setReconciled] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [stopCard, setStopCard] = useState<{key:string; endWork:boolean}>();
   const [notice, setNotice] = useState('');
   const [error, setError] = useState<{code:string; conflicts:string[]}>();
   const operation = useRef<AbortController | null>(null);
@@ -84,11 +87,12 @@ export function OwnerSetup({readOnly, slug, csrf, onSessionLost, onPublished}: {
   // The protected screen remounts for a session or tenant change.
   }, [slug, csrf, onSessionLost]);
   const change = (next: Configuration) => {
-    setValue(next); setDirty(true); setConfirm(false); setReconciled(false); setNotice(''); setError(undefined);
+    setValue(next); setStopCard(undefined); setDirty(true); setConfirm(false); setReconciled(false); setNotice(''); setError(undefined);
   };
 
-  async function write(action: 'draft' | 'apply' | 'open' | 'pause') {
+  async function write(action: 'draft' | 'apply' | 'open' | 'pause' | 'stop', card?: string) {
     if (readOnly || !setup || !value || operation.current || cardBusy) return;
+    if (action === 'stop' && (dirty || !card || stopCard?.key !== card || setup.requires_apply)) return;
     if (action === 'apply' && (!confirm || dirty || setup.revision === 0)) return;
     if (action === 'open' && (!reconciled || dirty || setup.open)) return;
     if (action === 'draft' && value.services.some(row => !Number.isSafeInteger(row.cents))) {
@@ -98,14 +102,15 @@ export function OwnerSetup({readOnly, slug, csrf, onSessionLost, onPublished}: {
     operation.current = request;
     setBusy(true); setError(undefined); setNotice('');
     try {
-      const {value: result} = await ownerRequest<Setup>(slug, action === 'draft' ? '/setup' : '/setup/publish', request.signal,
+      const {value: result} = await ownerRequest<Setup>(slug, action === 'draft' ? '/setup' : action === 'stop' ? `/setup/staff/${card}/stop-bookings` : '/setup/publish', request.signal,
         action === 'draft' ? {method:'PATCH',csrf,payload:{revision:setup.revision,configuration:value}}
-          : {method:'POST',csrf,payload:{revision:setup.revision,action,confirm:true}});
+          : {method:'POST',csrf,payload:action === 'stop' ? {revision:setup.revision,confirm:true,end_work:stopCard?.endWork === true} : {revision:setup.revision,action,confirm:true}});
       if (request.signal.aborted) return;
       if (action !== 'pause') {setValue(result.configuration); setDirty(false);}
-      setSetup(result); setConfirm(false); setReconciled(false);
+      setSetup(result); setConfirm(false); setStopCard(undefined); setReconciled(false);
       if (action === 'apply') onPublished(result.configuration.name);
       setNotice(action === 'draft' ? 'הטיוטה נשמרה. הזמינות ללקוחות לא השתנתה.'
+        : action === 'stop' ? (result.open ? (stopCard?.endWork ? 'עבודת הספר הסתיימה. התורים הקיימים נשמרו.' : 'הזמנות חדשות לספר הופסקו. התורים הקיימים נשמרו.') : 'הזמנות חדשות מושהות. התורים הקיימים נשמרו.')
         : action === 'pause' ? 'הקישור הושהה. התורים הקיימים נשמרו.'
         : action === 'open' ? 'הזמנת תורים פתוחה.'
         : result.open ? 'ההגדרות הופעלו והזמנת תורים פתוחה.'
@@ -139,10 +144,23 @@ export function OwnerSetup({readOnly, slug, csrf, onSessionLost, onPublished}: {
           <Spans title="שעות העסק" weekly value={value.hours} onChange={hours => change({...value,hours})}/>
           <fieldset><legend>צוות</legend>
             {value.staff.map((row,i) => {
+              const liveBookable = setup.live_bookable_staff_keys?.includes(row.key) ?? row.active;
+              const bookingStopSupported = setup.booking_stop_supported_staff_keys?.includes(row.key) ?? false;
+              const legacyLinked = row.key.match(/^[0-9]+$/) && liveBookable && !bookingStopSupported && !setup.departure_supported;
               const edit = (next: Staff) => change({...value,staff:update(value.staff,i,next)});
               return <fieldset key={row.key}><legend>ספר {i+1}</legend>
                 <label>שם הספר <input required value={row.name} maxLength={120} onChange={e => edit({...row,name:e.target.value})}/></label>
-                <label><input type="checkbox" checked={row.active} onChange={e => edit({...row,active:e.target.checked})}/> ספר פעיל להזמנות</label>
+                <label><input type="checkbox" checked={row.active} onChange={e => edit({...row,active:e.target.checked})}/> {legacyLinked ? 'ספר פעיל (השבתה גם חוסמת את הכניסה לחשבון הישן)' : 'ספר פעיל להזמנות'}</label>
+                {legacyLinked && <p>עצירת הזמנות בלבד אינה זמינה לחשבון צוות ישן שבו ההרשאה והזמינות מחוברות.</p>}
+                {!readOnly && !setup.requires_apply && row.key.match(/^[0-9]+$/) && (bookingStopSupported || setup.departure_supported) && <>
+                  {bookingStopSupported && <button type="button" disabled={dirty} onClick={() => setStopCard({key:row.key,endWork:false})}>הפסקת הזמנות לספר זה</button>}
+                  {setup.departure_supported && <button type="button" disabled={dirty} onClick={() => setStopCard({key:row.key,endWork:true})}>סיום עבודה במספרה</button>}
+                  {stopCard?.key === row.key && <section aria-label="אישור הפסקת הזמנות">
+                    <p>תורים שכבר נקבעו יישארו ביומן. אם זה הספר הפעיל האחרון, כל ההזמנות החדשות למספרה יושהו אוטומטית. {stopCard.endWork ? 'גישה של עובד והזמנות הצטרפות קודמות ייחסמו; חשבון הבעלים יישאר פעיל.' : 'הגישה של הספר לחשבון לא תיחסם.'}</p>
+                    <button type="button" onClick={() => void write('stop',row.key)}>{stopCard.endWork ? 'אישור סיום עבודה' : 'אישור הפסקת הזמנות'}</button>
+                    <button type="button" onClick={() => setStopCard(undefined)}>חזרה</button>
+                  </section>}
+                </>}
                 <button type="button" onClick={() => edit({...row,hours:value.hours.map(hour => ({...hour}))})}>העתקת שעות העסק לספר זה</button>
                 <Spans title="שעות הספר" weekly value={row.hours} onChange={hours => edit({...row,hours})}/>
                 <Spans title="הפסקות הספר" value={row.breaks} onChange={breaks => edit({...row,breaks})}/>

@@ -115,7 +115,14 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                 page.get_by_role('button',name='אימות וכניסה').click()
                 # Wait for the application's asynchronous sign-in redirect before
                 # requesting a dated deep link.
-                expect(page).to_have_url(calendar_url)
+                expect(page).to_have_url(calendar_url.replace('/owner/calendar','/owner/dashboard'))
+                expect(page.get_by_role('heading',name='התור הבא בכל הצוות',exact=True)).to_be_visible()
+                page.get_by_label('תאריך בלוח הבקרה').fill('2027-01-04')
+                dashboard_entry=page.locator(f'.dashboard-agenda [data-appointment-id="{booking["id"]}"]')
+                expect(dashboard_entry).to_have_count(1)
+                expect(dashboard_entry).to_contain_text('אורח סינתטי')
+                page.get_by_role('link',name='ליומן המלא',exact=True).click()
+                expect(page).to_have_url(booking_day_url)
                 expect(page.get_by_role('heading',name='יומן תורים',exact=True)).to_be_visible()
                 date_input=page.get_by_label('תאריך ביומן',exact=True)
                 date_input.fill('2027-01-04')
@@ -138,6 +145,108 @@ def test_first_owner_ui_to_guest_booking(guest_clock,width):
                 with closing(database.open_development_database(app.state.auth_database_path)) as db:
                     assert [dict(row) for row in db.execute('SELECT * FROM appointments')]==[booking]
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            finally:
+                chromium.close()
+    finally:
+        directory.cleanup()
+
+
+@pytest.mark.parametrize('width,entry_suffix',[(320,''),(1280,'/login')])
+def test_draft_owner_root_resumes_setup_and_handles_unknown_state(guest_clock,width,entry_suffix):
+    """A signed-in unpublished salon never lands on an empty/published shell."""
+    app,directory,origin=create_demo(test_port=18783)
+    try:
+        with TestClient(app,base_url=origin,client=('127.0.0.1',12345)) as client, sync_playwright() as pw:
+            chromium=pw.chromium.launch(executable_path=environ.get('BARBERSHOP_CHROMIUM_EXECUTABLE'))
+            try:
+                page=chromium.new_page(viewport={'width':width,'height':900})
+                page.set_default_timeout(7000)
+                mode={'value':'normal'}
+                held_setup=[]
+                def relay(route):
+                    req=route.request
+                    url=urlsplit(req.url)
+                    assert url.netloc==urlsplit(origin).netloc
+                    if url.path=='/api/v1/owner/setup' and req.method=='GET':
+                        if mode['value']=='offline':
+                            route.fulfill(status=503,json={'error':{'code':'TEST_UNAVAILABLE'}})
+                            return
+                        if mode['value']=='invalid':
+                            route.fulfill(status=200,json={'requires_apply':'false'})
+                            return
+                        if mode['value']=='denied':
+                            route.fulfill(status=401,json={'error':{'code':'TEST_UNAUTHENTICATED'}})
+                            return
+                    result=client.request(req.method,url.path+('?' + url.query if url.query else ''),
+                                          headers=req.all_headers(),content=req.post_data_buffer)
+                    client.cookies.clear()
+                    if url.path=='/api/v1/owner/setup' and req.method=='GET' and mode['value']=='hold':
+                        held_setup.append((route,result))
+                        mode['value']='normal'
+                        page.evaluate('window.__draftSetupHeld=true')
+                        return
+                    route.fulfill(status=result.status_code,headers=dict(result.headers),body=result.content)
+                page.route('**/*',relay)
+                page.goto(origin+'/first-owner')
+                page.get_by_label('דוא״ל סינתטי').fill('draft-root@example.test')
+                page.get_by_role('button',name='קבלת קוד דמו').click()
+                page.get_by_label('קוד חד־פעמי').fill(page.get_by_role('status').inner_text().split()[-1])
+                page.get_by_role('button',name='אימות וכניסה').click()
+                draft_name=page.get_by_label('שם המספרה',exact=True)
+                expect(draft_name).to_be_visible()
+                draft_url=page.url
+                assert draft_url.endswith('/owner/setup')
+                root_url=draft_url.removesuffix('/owner/setup')+entry_suffix
+                draft_name.fill('Unpublished synthetic salon')
+                page.get_by_role('button',name='שמירת טיוטה').click()
+                expect(page.get_by_role('status')).to_contain_text('הטיוטה נשמרה')
+                with closing(database.open_development_database(app.state.auth_database_path)) as db:
+                    before=tuple(db.execute('SELECT revision,draft,published_snapshot,first_opening FROM owner_setup').fetchone())
+                    assert before[2] is None
+                    assert db.execute('SELECT COUNT(*) FROM appointments').fetchone()[0]==0
+
+                page.goto(root_url)
+                expect(page).to_have_url(draft_url)
+                expect(draft_name).to_have_value('Unpublished synthetic salon')
+                expect(page.get_by_role('link',name='הגדרות המספרה',exact=True)).to_have_attribute('aria-current','page')
+                expect(page.get_by_role('heading',name='התור הבא בכל הצוות')).to_have_count(0)
+
+                mode['value']='hold'
+                page.goto(root_url)
+                page.wait_for_function('window.__draftSetupHeld===true')
+                expect(page.get_by_role('status')).to_contain_text('בודקים את מצב ההקמה של המספרה')
+                assert len(held_setup)==1
+                expect(page.get_by_role('navigation',name='ניווט ראשי')).to_have_count(0)
+                expect(draft_name).to_have_count(0)
+                expect(page.get_by_role('heading',name='התור הבא בכל הצוות')).to_have_count(0)
+                route,response=held_setup.pop()
+                assert response.status_code==200 and response.json()['requires_apply'] is True
+                route.fulfill(status=response.status_code,headers=dict(response.headers),body=response.content)
+                expect(page).to_have_url(draft_url)
+                expect(draft_name).to_have_value('Unpublished synthetic salon')
+
+                for failure in ('offline','invalid'):
+                    mode['value']=failure
+                    page.goto(root_url)
+                    expect(page.get_by_role('alert')).to_contain_text('לא ניתן לבדוק את מצב ההקמה')
+                    expect(page).to_have_url(root_url)
+                    expect(draft_name).to_have_count(0)
+                    expect(page.get_by_role('heading',name='התור הבא בכל הצוות')).to_have_count(0)
+                    expect(page.get_by_role('navigation',name='ניווט ראשי')).to_have_count(0)
+                    mode['value']='normal'
+                    page.get_by_role('button',name='ניסיון חוזר',exact=True).click()
+                    expect(page).to_have_url(draft_url)
+                    expect(draft_name).to_have_value('Unpublished synthetic salon')
+
+                mode['value']='denied'
+                page.goto(root_url)
+                expect(page.get_by_role('heading',name='כניסה לסביבת פיתוח')).to_be_visible()
+                expect(page).to_have_url(root_url)
+                expect(draft_name).to_have_count(0)
+                expect(page.get_by_role('navigation',name='ניווט ראשי')).to_have_count(0)
+                with closing(database.open_development_database(app.state.auth_database_path)) as db:
+                    assert tuple(db.execute('SELECT revision,draft,published_snapshot,first_opening FROM owner_setup').fetchone())==before
+                    assert db.execute('SELECT COUNT(*) FROM appointments').fetchone()[0]==0
             finally:
                 chromium.close()
     finally:

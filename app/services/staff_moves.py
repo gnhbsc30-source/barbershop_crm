@@ -87,6 +87,6 @@ def move(connection, principal, appointment_id, version, start):
         # under the same write lock. No other fields or booked snapshots change.
         repositories.update_owner_appointment_schedule(
             connection, business, appointment_id, staff_id=row["staff_id"], start=start.isoformat(),
-            end=end.isoformat(), revision=revision)
+            end=end.isoformat(), revision=revision, guest_now=datetime.now())
         staff_moves.record_move(connection, business, appointment_id, row["staff_id"], principal.staff_user_id,
                                 row["staff_name"], row["start_datetime"], start.isoformat())
