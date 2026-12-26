@@ -10,12 +10,30 @@ from tempfile import TemporaryDirectory
 from app.synthetic_storage import DATABASE_NAME, MARKER_NAME, _durable_database, _initialize_database, copy_storage
 
 
-def create_demo(*, test_port=None):
+def create_demo(*, test_port=None, staff_email=False, guest_mobile=None):
     directory = TemporaryDirectory(prefix='barbershop-first-owner-')
     try:
         path = Path(directory.name) / DATABASE_NAME
         _initialize_database(path)
         demo, origin = _application(path, test_port=test_port)
+        if staff_email:
+            from contextlib import closing
+            from app.db import database, staff_invites
+            from app.services.staff_email import SyntheticMailbox
+            from app.api.staff_invites import pilot_router
+            with closing(database.open_development_database(path)) as db, database.transaction(db):
+                staff_invites.initialize_email_pilot(db)
+            demo.state.staff_email = SyntheticMailbox()
+            demo.include_router(pilot_router)
+        if guest_mobile is not None:
+            from contextlib import closing
+            from app.api.guest_view import router
+            from app.db.database import open_development_database
+            from app.db.guest_view import install
+            with closing(open_development_database(path)) as db:
+                install(db)
+            demo.state.guest_mobile = guest_mobile
+            demo.include_router(router)
         return demo, directory, origin
     except BaseException:
         directory.cleanup()
@@ -95,6 +113,8 @@ def main(argv=None):
                          help='create a verified snapshot in a new private directory')
     storage.add_argument('--restore', nargs=2, type=Path, metavar=('SNAPSHOT', 'DESTINATION'),
                          help='restore a verified snapshot to a new inspection directory')
+    storage.add_argument('--synthetic-guest-view', action='store_true',
+                         help='temporary demo only, use the controlling terminal as the simulated mobile')
     args = parser.parse_args(argv)
     if args.backup or args.restore:
         try:
@@ -105,7 +125,18 @@ def main(argv=None):
         return
     with ExitStack() as resources:
         if args.create_storage is None and args.storage is None:
-            demo, directory, origin = create_demo()
+            mobile = None
+            if args.synthetic_guest_view:
+                # No stdout/stderr, web endpoint, provider or persistent OTP log.
+                try:
+                    terminal = resources.enter_context(open('/dev/tty', 'w', encoding='utf-8'))
+                except OSError:
+                    parser.error('A private interactive terminal is required for the simulated mobile.')
+
+                def mobile(phone, code):
+                    print(f'SIMULATED MOBILE {phone} | OTP {code}', file=terminal, flush=True)
+
+            demo, directory, origin = create_demo(guest_mobile=mobile)
             resources.callback(directory.cleanup)
         else:
             try:

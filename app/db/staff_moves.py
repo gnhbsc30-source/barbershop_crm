@@ -1,6 +1,7 @@
 """Additive development tables; reads do not migrate or mutate descriptors."""
 
 from pathlib import Path
+from app.db.staff_invites import membership_filter
 
 DDL = Path(__file__).with_suffix(".sql").read_text().strip().split(";")[:-1]
 
@@ -38,7 +39,7 @@ def _member_query(connection, business_id, where, params, limit):
                    {enabled} AS enabled, {generation} AS generation
             FROM staff s JOIN users u ON u.business_id=s.business_id AND u.id=s.user_id
             {join}
-            WHERE s.business_id=? AND s.is_active=1 AND u.role='STAFF' AND u.is_active=1
+            WHERE s.business_id=? AND {membership_filter(connection)} AND u.role='STAFF' AND u.is_active=1
             {where}
             ORDER BY s.id LIMIT ?""", (business_id, *params, limit))
 

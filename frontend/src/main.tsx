@@ -9,7 +9,7 @@ import {GuestBooking, pendingGuestAttempt} from './guest-booking';
 import type {Staff} from './customer';
 import {resourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
-import {StaffJoin} from './staff-invite';
+import {StaffJoin, StaffEmail} from './staff-invite';
 import {OwnerTeam} from './owner-team';
 import {StaffCalendar} from './staff-calendar';
 import type {OwnerCalendarView} from './owner-calendar';
@@ -20,10 +20,11 @@ import {OwnerLink} from './owner-navigation';
 import {beginOwnerAttempt, clearOwnerAttempt, OwnerRecovery, ownerAttemptScope, pendingOwnerAttempt} from './owner-recovery';
 import {businessDay, validDay} from './owner-date';
 import './style.css';
+import {GuestView} from './guest-view';
 import {FirstOwner} from './first-owner';
 
 type Identity = Session | null | undefined;
-type Business = {status: 'ready'; name: string; inspection?: boolean} | {status: 'missing' | 'error'};
+type Business = {status: 'ready'; name: string; staff_email?: boolean; inspection?: boolean} | {status: 'missing' | 'error'};
 type Tenant = {session: Session; status: 'ready' | 'mismatch' | 'error'};
 
 function App() {
@@ -47,6 +48,7 @@ function App() {
   const base = '/b/' + encodeURIComponent(slug);
   const barberRoute = /^book\/barber\/([1-9][0-9]{0,18})(\/availability)?$/.exec(page);
   const barberHandle = barberRoute?.[1];
+  const [checkoutGeneration, setCheckoutGeneration] = useState(0);
   const [guestOpen, setGuestOpen] = useState<string>();
   const pendingGuest = barberHandle && pendingGuestAttempt(slug, barberHandle);
   const [barberResult, setBarberResult] = useState<{key: string; staff?: Staff; failure?: 'missing' | 'error'}>();
@@ -71,9 +73,9 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    api<{display_name: string; inspection?: boolean}>('/public/businesses/' + encodeURIComponent(slug), {signal: controller.signal})
+    api<{display_name: string; staff_email?: boolean; inspection?: boolean}>('/public/businesses/' + encodeURIComponent(slug), {signal: controller.signal})
       .then(
-        value => setBusiness({status: 'ready', name: value.display_name, inspection: value.inspection}),
+        value => setBusiness({status: 'ready', name: value.display_name, staff_email: value.staff_email, inspection: value.inspection}),
         failure => {
           if (!controller.signal.aborted) setBusiness({
             status: failure instanceof ApiError && failure.status === 404 ? 'missing' : 'error',
@@ -149,6 +151,11 @@ function App() {
       if (event.data === 'changed') revalidate();
     };
     const onPageHide = (event: PageTransitionEvent) => {
+      // Destroy the checkout even when a pending attempt keeps that route mounted.
+      flushSync(() => {
+        setGuestOpen(undefined);
+        setCheckoutGeneration(value => value + 1);
+      });
       if (event.persisted) {
         restoreRequest.current?.abort();
         // Hide the cached document before the browser restores its visual state.
@@ -313,15 +320,25 @@ function App() {
       : logoutPending ? <p role="status">האזור האישי מוסתר עד שהיציאה תושלם.</p>
       : barberHandle && ((guestOpen === barberKey && (!session || (session.principal.role === 'CUSTOMER' && matched !== 'mismatch'))) ||
         (!session && pendingGuest)) ?
-        <GuestBooking key={barberKey} slug={slug} handle={barberHandle}
+        <GuestBooking key={barberKey + ":" + checkoutGeneration} slug={slug} handle={barberHandle}
           name={barber?.staff?.staff_name} onExit={() => setGuestOpen('closed:' + barberKey)}
           activeSession={matched === 'ready' ? session : session === null ? null : undefined}
           onSessionChanged={() => {
             sessionChannel.current?.postMessage('changed');
             restore(true);
           }}/>
+      : business.status === 'ready' && business.staff_email && (page === 'staff/join' || (page === 'staff/calendar' && !session)) ?
+        <StaffEmail key={page + ownerRouteRevision} slug={slug} join={page === 'staff/join'} signedIn={!!session} checking={session === undefined}
+          onAccepted={value => {
+            restoreRequest.current?.abort();
+            setSession(value);
+            sessionChannel.current?.postMessage('changed');
+            if (page !== 'staff/calendar') navigate('staff/calendar');
+          }}/>
       : page === 'staff/join' ? <StaffJoin slug={slug} onAccepted={value => {setSession(value); sessionChannel.current?.postMessage('changed'); navigate('staff/calendar');}} onCode={setStaffCode}/>
       : session === undefined ? <p role="status">בודקים את מצב הכניסה…</p>
+      : !session && business.status === 'ready' && business.staff_email && (!page || page === 'login') ?
+        <a href={base + '/staff/calendar'}>כניסת ספרים במייל</a>
       : !session ? <form onSubmit={login}>
         {barberHandle && barber?.staff && <button type="button" onClick={() => setGuestOpen(barberKey)}>קביעת תור בלי הרשמה</button>}
         <h2>כניסה לסביבת פיתוח</h2>
@@ -414,7 +431,20 @@ function App() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(window.location.pathname === '/first-owner' ? <FirstOwner /> : <App />);
+const root = createRoot(document.getElementById('root')!);
+if (location.pathname === '/guest-view') {
+  let generation = 0;
+  function openView() {
+    const link = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : '';
+    history.replaceState(null, '', '/guest-view');
+    flushSync(() => root.render(<GuestView key={++generation} link={link}/>));
+  }
+  openView();
+  window.addEventListener('hashchange', openView);
+  window.addEventListener('pagehide', () => {
+    flushSync(() => root.render(<GuestView key={++generation} link=""/>));
+  });
+} else root.render(location.pathname === '/first-owner' ? <FirstOwner /> : <App />);
 
 function FirstOwnerEntry() {
   const [enabled,setEnabled] = useState(false);

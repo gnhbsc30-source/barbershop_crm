@@ -538,14 +538,15 @@ def get_active_staff_membership_id(
     """
     if type(business_id) is not int or type(user_id) is not int or min(business_id, user_id) <= 0:
         return None
+    from app.db.staff_invites import membership_filter
     row = connection.execute(
-        """
+        f"""
         SELECT s.id
         FROM users AS u
         JOIN staff AS s ON s.business_id = u.business_id AND s.user_id = u.id
         JOIN businesses AS b ON b.id = u.business_id
         WHERE u.business_id = ? AND u.id = ? AND u.role = 'STAFF'
-          AND u.is_active = 1 AND s.is_active = 1 AND b.is_active = 1
+          AND u.is_active = 1 AND {membership_filter(connection)} AND b.is_active = 1
         """,
         (business_id, user_id),
     ).fetchone()

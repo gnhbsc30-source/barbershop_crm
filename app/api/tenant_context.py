@@ -45,6 +45,8 @@ def business_identity(slug: str, request: Request):
     with closing(open_development_database(request.app.state.auth_database_path)) as connection:
         business = _find(request, connection, slug)
         identity = {"slug": slug, "display_name": public_display_name(business)}
+        if getattr(request.app.state, 'staff_email', None):
+            identity['staff_email'] = True
         if inspection_mode.get():
             identity["inspection"] = True
         return identity

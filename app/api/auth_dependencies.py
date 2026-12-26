@@ -97,6 +97,8 @@ def login_verified_session(app, access_code: str, previous_token: str | None):
             if getattr(app.state, "first_owner_database", None):
                 from app.api.first_owner import dynamic_identities
                 identities = dynamic_identities(connection)
+                if getattr(app.state, "staff_email", None):
+                    identities = {k: v for k, v in identities.items() if v.account_kind != "staff_user"}
             business = app.state.registration_business_id
             if business is not None:
                 selector, _ = parse_access_code(access_code)

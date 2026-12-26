@@ -92,6 +92,10 @@ def verify_sync(request,response,data):
     with closing(database.open_development_database(state.auth_database_path, read_only=inspection)) as db:
         with boundary(db):
             row = db.execute('SELECT * FROM synthetic_owners WHERE email=?', (entry[0],)).fetchone()
+            if getattr(state, 'staff_email', None):
+                from app.db.staff_invites import email_account
+                if email_account(db, entry[0]):
+                    raise AuthHTTPError(401, 'INVALID_CREDENTIALS')
             if row is None:
                 if inspection:
                     raise AuthHTTPError(401, 'INVALID_CREDENTIALS')

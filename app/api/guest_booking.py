@@ -25,13 +25,16 @@ from app.services.appointments import AppointmentBookingError
 from app.services.available_slots import available_slots
 from app.services.booking_confirmation import BookingConfigurationError
 from app.services.guest_booking import GuestBooking
+from app.services.guest_view import MOBILE
 from app.services.guest_claim import ClaimError, GuestClaim
 from app.services.owner_setup import customer_booking_open
 
 router = APIRouter(prefix="/api/v1/public/businesses/{slug}/barbers/{handle}/guest")
 AttemptKey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)]
 _lock = Lock()
-_limits = {"read": 120, "book": 12, "resolve": 24, "claim": 30}
+_limits = {"read": 120, "book": 12, "resolve": 24, "claim": 30,
+           "view-link": 30, "view-challenge": 60, "view-session": 600, "view-reader": 60,
+           "view-link-context": 10, "view-challenge-context": 10}
 # The supported launcher is loopback-only. Bound anonymous work for the whole
 # process; production needs its own distributed/per-client abuse controls.
 _budget = {}
@@ -88,15 +91,30 @@ class ClaimSignup(ClaimVerify):
     access_code: Annotated[str, Field(min_length=60, max_length=60)]
 
 
-def admit(kind):
+def admit(kind, *, scope=None):
     with _lock:
         now = monotonic()
-        start, count = _budget.get(kind, (now, 0))
-        if now - start >= 60:
-            start, count = now, 0
-        if count >= _limits[kind]:
-            raise AuthHTTPError(429, "GUEST_BOOKING_BUSY", headers={"Retry-After": str(max(1, 60 - int(now-start)))})
-        _budget[kind] = (start, count + 1)
+        buckets = [(kind, kind)]
+        if scope is not None:
+            scoped_limit = 'view-reader' if kind == 'view-session' else kind + '-context'
+            key = (scoped_limit, scope)
+            if key not in _budget:
+                # The stage-wide ceiling bounds new buckets per minute.
+                for old, (since, _) in list(_budget.items()):
+                    if isinstance(old, tuple) and now - since >= 60:
+                        del _budget[old]
+            buckets.append((key, scoped_limit))
+        # Charge both budgets or neither. A noisy context must not exhaust the shared budget.
+        charges = {}
+        for key, limit in buckets:
+            start, count = _budget.get(key, (now, 0))
+            if now - start >= 60:
+                start, count = now, 0
+            if count >= _limits[limit]:
+                raise AuthHTTPError(429, "GUEST_BOOKING_BUSY",
+                                    headers={"Retry-After": str(max(1, 60 - int(now-start)))})
+            charges[key] = (start, count + 1)
+        _budget.update(charges)
 
 
 def write_headers(request):
@@ -148,7 +166,10 @@ def services(request: Request, slug: str, handle: str):
     query_keys(request)
     def catalog(service, _):
         rows = repositories.list_staff_booking_services(service.connection, service.business_id, service.staff_id)
-        return {"services": [{"service_id": row["id"], "name": row["name"]} for row in rows]}
+        result = {"services": [{"service_id": row["id"], "name": row["name"]} for row in rows]}
+        if getattr(request.app.state, "guest_mobile", None) is not None:
+            result["synthetic_mobile"] = MOBILE
+        return result
     return scoped(request, slug, handle, catalog)
 
 
@@ -175,9 +196,12 @@ async def booking(request: Request, slug: str, handle: str):
         request, Book, unique_members=True,
         field_error_codes={"name": "INVALID_GUEST_NAME", "phone": "INVALID_GUEST_PHONE"},
     )
+    pilot = getattr(request.app.state, "guest_mobile", None) is not None
+    if pilot and data.phone != MOBILE:
+        raise AuthHTTPError(422, "INVALID_GUEST_PHONE")
     return await run_in_threadpool(scoped, request, slug, handle,
-        lambda service, check: service.book(data, check, offer_claim=(
-            service.business_id == request.app.state.registration_business_id)), mode="book")
+        lambda service, check: service.book(data, check, synthetic_view=pilot,
+            offer_claim=service.business_id == request.app.state.registration_business_id), mode="book")
 
 
 @router.post("/resolve", openapi_extra=request_contract(Resolve))

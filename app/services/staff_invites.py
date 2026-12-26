@@ -21,7 +21,7 @@ class StaffInvites:
     def cards(self):
         return repo.cards(self.db, self.business)
 
-    def issue(self, staff, revoke=False):
+    def issue(self, staff, revoke=False, *, destination=None):
         token = secrets.token_urlsafe(32)
         with database.transaction(self.db):
             repo.ensure(self.db)
@@ -29,7 +29,7 @@ class StaffInvites:
                 raise InviteError()
             repo.consume_card(self.db, self.business, staff)
             if not revoke:
-                repo.insert_invite(self.db, digest(token), self.business, staff, self.clock()+DEMO_LIFETIME_SECONDS)
+                repo.insert_invite(self.db, digest(token), self.business, staff, self.clock()+DEMO_LIFETIME_SECONDS, destination)
         return {} if revoke else {'token':token}
 
     def view(self, token):
