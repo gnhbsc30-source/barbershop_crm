@@ -9,6 +9,7 @@ from app.db.database import ensure_guest_booking_attempts, transaction
 from app.services.appointments import AppointmentBookingError, AppointmentService
 from app.services.customer_booking import item_summary
 from app.services.guest_claim import issue_invitation
+from app.services import guest_view
 
 
 class GuestBooking:
@@ -37,7 +38,7 @@ class GuestBooking:
                 repositories.create_guest_booking_attempt(self.connection, *scope)
             return {"start_datetime": previous["start_datetime"] if previous else None}
 
-    def book(self, data, check_open, *, offer_claim=False):
+    def book(self, data, check_open, *, offer_claim=False, synthetic_view=False):
         start = datetime.fromisoformat(data.start_datetime).isoformat()
         payload = data.model_dump(mode="json", exclude={"attempt_key"})
         payload["start_datetime"] = start
@@ -64,7 +65,10 @@ class GuestBooking:
             repositories.create_guest_booking_attempt(
                 self.connection, *scope, request_digest=digest, start_datetime=result.start_datetime)
             receipt = {"start_datetime": result.start_datetime}
-            if offer_claim:
+            if synthetic_view:
+                receipt["synthetic_view_link"] = guest_view.issue(
+                    self.connection, self.business_id, result.appointment_id, customer_id, data.phone)
+            elif offer_claim:
                 receipt["claim_invitation"] = issue_invitation(
                     self.connection, self.business_id, self.staff_id, result.appointment_id, customer_id)
             return receipt

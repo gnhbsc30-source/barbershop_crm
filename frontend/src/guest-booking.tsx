@@ -1,4 +1,5 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {flushSync} from 'react-dom';
 import type {FormEvent} from 'react';
 import {api, ApiError} from './api';
 import type {Session} from './api';
@@ -7,11 +8,11 @@ import {encodeJson} from './transport';
 import {GuestClaim} from './guest-claim';
 import type {ResourceId} from './transport';
 
-type Catalog = {services: {service_id: ResourceId; name: string}[]};
+type Catalog = {synthetic_mobile?: string; services: {service_id: ResourceId; name: string}[]};
 type Terms = {items: {service_id: ResourceId; service_name: string; price: string; duration_minutes: number}[];
   total_price: string; total_duration_minutes: number; currency: 'ILS'};
 type Slots = Terms & {slots: {start_datetime: string; end_datetime: string}[]};
-type Receipt = {start_datetime: string | null; claim_invitation?: string};
+type Receipt = {start_datetime: string | null; claim_invitation?: string; synthetic_view_link?: string};
 const keyFor = (slug: string, staff: string) => 'barbershop-guest-pending:' + slug + ':' + staff;
 
 export function pendingGuestAttempt(slug: string, staff: string) {
@@ -52,6 +53,7 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
   const [time, setTime] = useState('');
   const [pending, setPending] = useState(() => pendingGuestAttempt(slug, handle));
   const [saved, setSaved] = useState<string>();
+  const [viewLink, setViewLink] = useState<string>();
   const [invitation, setInvitation] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -64,6 +66,16 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
   const [catalogError, setCatalogError] = useState('');
   const [slotError, setSlotError] = useState('');
   const inflight = useRef(false);
+  const lifetime = useRef(new AbortController());
+  useLayoutEffect(() => () => lifetime.current.abort(), []);
+  useLayoutEffect(() => {
+    if (!saved || invitation) return;
+    // A receipt cannot be revalidated with an attempt key. Discard it on hide.
+    const leave = () => { if (document.hidden) flushSync(onExit); };
+    if (document.hidden) onExit();
+    else document.addEventListener('visibilitychange', leave);
+    return () => document.removeEventListener('visibilitychange', leave);
+  }, [saved, invitation, onExit]);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const selectedSlots = schedule?.signature === signature ? schedule.slots : undefined;
@@ -98,18 +110,25 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
 
   function post<T>(endpoint: string, data: unknown) {
     return api<T>(path + endpoint, {method: 'POST', body: encodeJson(data),
+      // A reload can resume an attempt without ever requesting the catalog.
+      signal: endpoint === '/resolve' || catalog?.synthetic_mobile
+        ? AbortSignal.any([lifetime.current.signal, AbortSignal.timeout(10000)]) : lifetime.current.signal,
       headers: {'Content-Type': 'application/json', 'X-CSRF-Protection': '1'}});
   }
   function clearPending() {
+    if (lifetime.current.signal.aborted) return;
     try { sessionStorage.removeItem(keyFor(slug, handle)); } catch { /* storage can be revoked mid-flow */ }
     setPending(null);
   }
   function finish(receipt: Receipt) {
+    if (lifetime.current.signal.aborted) return;
     clearPending();
+    setGuestName('');
+    setGuestPhone('');
     if (receipt.start_datetime) {
-      setGuestName('');
-      setGuestPhone('');
       setInvitation(receipt.claim_invitation);
+      if (receipt.synthetic_view_link && /^\/guest-view#[0-9a-f]{64}$/.test(receipt.synthetic_view_link))
+        setViewLink(receipt.synthetic_view_link);
       setSaved(receipt.start_datetime);
     } else {
       setError('הניסיון הקודם לא נשמר. אפשר לבחור שעה מחדש.');
@@ -124,7 +143,10 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
     setBusy(true);
     setError('');
     try { finish(await post<Receipt>('/resolve', {attempt_key: pending})); }
-    catch (failure) { setError(friendly(failure)); }
+    catch (failure) {
+      setError(failure instanceof DOMException && failure.name === 'TimeoutError'
+        ? 'הבירור טרם הושלם. אפשר לבדוק שוב בלי להזמין תור נוסף.' : friendly(failure));
+    }
     finally { inflight.current = false; setBusy(false); }
   }
   async function book(event: FormEvent<HTMLFormElement>) {
@@ -165,6 +187,10 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
         }
         setError(friendly(failure));
       } else {
+        setGuestName('');
+        setGuestPhone('');
+        setTime('');
+        setSchedule(undefined);
         setError('לא התקבל אישור. בדקו אם התור נשמר לפני שמנסים שוב.');
       }
     } finally { inflight.current = false; setBusy(false); }
@@ -175,11 +201,16 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
     {error && <p id="guest-checkout-error" role="alert">{error}</p>}
     {saved ? <>
       <h3 tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
-      <p>תאריך ושעה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
-      {invitation ? <GuestClaim path={path} invitation={invitation}
+      <p>המועד בעת ההזמנה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
+      {viewLink ? <>
+        <p>דמו בלבד · האימות לנייד מדומה. הקישור אישי וחד־פעמי.</p>
+        <a href={viewLink} referrerPolicy="no-referrer">צפייה בתור עם קוד לנייד</a>
+        <button type="button" onClick={onExit}>סיום וחזרה לקישור הספר</button>
+      </> : invitation ? <GuestClaim path={path} invitation={invitation}
         historyUrl={'/b/' + encodeURIComponent(slug) + '/appointments'} onExit={onExit}
         activeSession={activeSession} onSessionChanged={onSessionChanged}/> : <>
-        <p>ההרשמה אינה חובה. חשבון יאפשר לנהל תורים עתידיים.</p>
+        {catalog?.synthetic_mobile || !catalog ? <p>לבירור מצב התור יש לפנות למספרה.</p>
+          : <p>ההרשמה אינה חובה. חשבון יאפשר לנהל תורים עתידיים.</p>}
         <button type="button" onClick={onExit}>חזרה לקישור הספר</button>
       </>}
     </> : pending ? <>
@@ -219,13 +250,14 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
         <ul>{selectedSlots.items.map(item => <li key={item.service_id}>{item.service_name}</li>)}</ul>
         <p>{selectedSlots.total_duration_minutes} דקות · <bdi>{selectedSlots.total_price} ₪</bdi></p>
         <label htmlFor="guest-name">שם</label>
-        <input id="guest-name" name="guest_name" ref={nameField} required maxLength={100} autoComplete="name"
+        <input id="guest-name" name="guest_name" ref={nameField} required maxLength={100} autoComplete={catalog?.synthetic_mobile ? 'off' : 'name'}
           value={guestName} aria-invalid={fieldError === 'name'}
           aria-describedby={fieldError === 'name' ? 'guest-checkout-error' : undefined}
           onChange={event => { setGuestName(event.target.value); if (fieldError === 'name') { setFieldError(undefined); setError(''); } }}/>
+        {catalog?.synthetic_mobile && <p>דמו בלבד. הזינו שם בדוי ואת הנייד המדומה <bdi>{catalog.synthetic_mobile}</bdi>. לא תישלח הודעה אמיתית.</p>}
         <label htmlFor="guest-phone">טלפון</label>
         <input id="guest-phone" name="guest_phone" ref={phoneField} required type="tel" dir="ltr" minLength={8} maxLength={24}
-          autoComplete="tel" value={guestPhone} aria-invalid={fieldError === 'phone'}
+          autoComplete={catalog?.synthetic_mobile ? 'off' : 'tel'} value={guestPhone} aria-invalid={fieldError === 'phone'}
           aria-describedby={fieldError === 'phone' ? 'guest-checkout-error' : undefined}
           onChange={event => { setGuestPhone(event.target.value); if (fieldError === 'phone') { setFieldError(undefined); setError(''); } }}/>
         <button>אישור וקביעת תור</button>

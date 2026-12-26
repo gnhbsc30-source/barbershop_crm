@@ -7,11 +7,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import pytest
 
 from app.db import database
+from app.api import guest_booking as guest_admission
 from app.first_owner_demo import _application
 from app.services import guest_booking
 from app.synthetic_storage import DATABASE_NAME, MARKER_NAME, _durable_database, copy_storage
@@ -20,7 +22,10 @@ from test_customer_booking_api import confirmation
 
 @contextmanager
 def demo(storage, *, create=False):
-    with _durable_database(storage, create=create) as (path, kind):
+    # Every call models a separate launcher process/lifetime. TestClient
+    # does not restart the Python module, so isolate its volatile process
+    # budget here while retaining the real limiter, limits and clock.
+    with patch.object(guest_admission, '_budget', {}), _durable_database(storage, create=create) as (path, kind):
         app, origin = _application(path, test_port=18776, inspection=kind == 'inspection')
         with TestClient(app, base_url=origin, client=('127.0.0.1', 12345)) as client:
             yield client, {'Origin': origin, 'X-CSRF-Protection': '1'}
@@ -102,6 +107,36 @@ def counts(storage):
         return tuple(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in (
             'appointments', 'customers', 'appointment_items', 'guest_booking_attempts',
         ))
+
+
+def test_booking_budget_is_process_wide_and_resets_on_launcher_restart(scenario):
+    storage, root, payload, day, _ = scenario
+    with demo(storage) as (client, headers):
+        # Twelve real admissions, including idempotent retries; no threshold
+        # patch or synthetic clock. The thirteenth must be refused even when
+        # targeting a different salon in the same process.
+        for _ in range(12):
+            receipt = client.post(root + '/booking', headers=headers, json=payload)
+            assert receipt.status_code == 201, receipt.text
+        assert counts(storage) == (2, 2, 2, 2)
+        slug, _, staff, service = open_salon(client, headers, 'second@example.test')
+        client.cookies.clear()
+        other_root = f'/api/v1/public/businesses/{slug}/barbers/{staff}/guest'
+        slots = client.get(other_root + f'/slots?date={day}&service_id={service}').json()
+        other_payload = {
+            'attempt_key': 'c' * 64, 'name': 'Demo guest c', 'phone': '0505550101',
+            'start_datetime': slots['slots'][0]['start_datetime'], 'service_ids': [service],
+            'confirmation': confirmation(slots),
+        }
+        limited = client.post(other_root + '/booking', headers=headers, json=other_payload)
+        assert limited.status_code == 429
+        assert limited.json() == {'error': {'code': 'GUEST_BOOKING_BUSY'}}
+        assert int(limited.headers['Retry-After']) > 0
+        assert counts(storage) == (2, 2, 2, 2)
+    with demo(storage) as (client, headers):
+        receipt = client.post(other_root + '/booking', headers=headers, json=other_payload)
+        assert receipt.status_code == 201, receipt.text
+        assert counts(storage) == (3, 3, 3, 3)
 
 
 @pytest.mark.parametrize('committed', [False, True])
