@@ -203,7 +203,7 @@ export function GuestBooking({slug, handle, name, onExit, activeSession, onSessi
       <h3 tabIndex={-1} ref={resultHeading}>התור נקבע</h3>
       <p>המועד בעת ההזמנה: <bdi>{saved.slice(0, 10)} · {saved.slice(11, 16)}</bdi></p>
       {viewLink ? <>
-        <p>דמו בלבד · האימות לנייד מדומה. הקישור אישי וחד־פעמי.</p>
+        <p>דמו בלבד · האימות לנייד מדומה. שמרו את הקישור האישי במקום בטוח. הוא תקף עד תחילת התור; בכל חיבור חדש נדרש קוד חד־פעמי לנייד.</p>
         <a href={viewLink} referrerPolicy="no-referrer">צפייה בתור עם קוד לנייד</a>
         <button type="button" onClick={onExit}>סיום וחזרה לקישור הספר</button>
       </> : invitation ? <GuestClaim path={path} invitation={invitation}

@@ -921,14 +921,22 @@ def list_owner_booking_catalog(connection, business_id, limit):
 
 
 
-def update_owner_appointment_schedule(connection, business_id, appointment_id, *, staff_id, start, end, revision):
+def update_owner_appointment_schedule(connection, business_id, appointment_id, *, staff_id, start, end, revision,
+                                      guest_now=None):
+    if guest_now is not None:
+        from app.db.guest_view import prepare_schedule_change
+        prepare_schedule_change(connection, business_id, appointment_id, start=start, now=guest_now)
     connection.execute(
         """UPDATE appointments SET staff_id = ?, start_datetime = ?, end_datetime = ?, updated_at = ?
            WHERE business_id = ? AND id = ?""",
         (staff_id, start, end, revision, business_id, appointment_id))
 
 
-def update_owner_appointment_status(connection, business_id, appointment_id, *, status, cancelled_at, revision):
+def update_owner_appointment_status(connection, business_id, appointment_id, *, status, cancelled_at, revision,
+                                    guest_now=None):
+    if status == 'CANCELLED' and guest_now is not None:
+        from app.db.guest_view import prepare_schedule_change
+        prepare_schedule_change(connection, business_id, appointment_id, cancel=True, now=guest_now)
     connection.execute(
         """UPDATE appointments SET status = ?, cancelled_at = ?, updated_at = ?
            WHERE business_id = ? AND id = ?""",
@@ -967,7 +975,11 @@ def get_business_contact_phone(connection, business_id):
     return row["phone"] if row else None
 
 
-def cancel_customer_appointment(connection, business_id, customer_id, appointment_id, *, cancelled_at, revision):
+def cancel_customer_appointment(connection, business_id, customer_id, appointment_id, *, cancelled_at, revision,
+                                guest_now=None):
+    if guest_now is not None:
+        from app.db.guest_view import prepare_schedule_change
+        prepare_schedule_change(connection, business_id, appointment_id, cancel=True, now=guest_now)
     return connection.execute(
         """UPDATE appointments SET status = 'CANCELLED', cancelled_at = ?, updated_at = ?
            WHERE business_id = ? AND customer_id = ? AND id = ? AND status = 'BOOKED'""",
@@ -993,7 +1005,11 @@ def list_customer_cancellations(connection, business_id, limit):
         (business_id, limit)).fetchall()]
 
 
-def move_customer_appointment(connection, business_id, customer_id, appointment_id, *, start, end, revision):
+def move_customer_appointment(connection, business_id, customer_id, appointment_id, *, start, end, revision,
+                              guest_now=None):
+    if guest_now is not None:
+        from app.db.guest_view import prepare_schedule_change
+        prepare_schedule_change(connection, business_id, appointment_id, start=start, now=guest_now)
     return connection.execute(
         """UPDATE appointments SET start_datetime = ?, end_datetime = ?, updated_at = ?
            WHERE business_id = ? AND customer_id = ? AND id = ? AND status = 'BOOKED'""",

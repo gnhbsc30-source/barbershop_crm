@@ -15,7 +15,17 @@ export function FirstOwner() {
     try {
       if (!challenge) setChallenge(await api('/first-owner/code',{method:'POST',headers,body:JSON.stringify({email})}));
       else {
-        const result = await api<{target:string}>('/first-owner/verify',{method:'POST',headers,body:JSON.stringify({challenge:challenge.challenge,code})});
+        let result: {target:string};
+        try {
+          result = await api<{target:string}>('/first-owner/verify',{method:'POST',headers,body:JSON.stringify({challenge:challenge.challenge,code})});
+        } finally {
+          // The browser may have accepted Set-Cookie even if the response
+          // body was lost. Ask all existing tabs to revalidate their own
+          // session; never broadcast role, tenant, token or appointment data.
+          const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('barbershop-session') : null;
+          channel?.postMessage('changed');
+          channel?.close();
+        }
         window.location.assign(result.target);
       }
     } catch {

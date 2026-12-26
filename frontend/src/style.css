@@ -22,6 +22,7 @@ button:disabled { opacity: .65; }
 .site-header button { flex: 0 0 auto; }
 nav { display: flex; flex-wrap: wrap; gap: 1rem; padding-block: 1rem; }
 a { color: var(--leather); text-underline-offset: .2em; }
+.owner-primary-nav a[aria-current="page"] { font-weight: 700; text-decoration-thickness: .15em; }
 fieldset { border: 1px solid var(--leather); margin-block: 1rem; padding: .75rem; }
 .option, .slot { display: flex; align-items: center; gap: .5rem; min-block-size: 44px; cursor: pointer; }
 input[type=checkbox], input[type=radio] { min-block-size: auto; accent-color: var(--leather); }

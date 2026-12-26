@@ -69,25 +69,39 @@ def cancellation_preview(business_id, customer_id, row, policy, now, *, clock_re
 
 def cancel_customer_appointment(connection, business_id, customer_id, appointment_id, expected_version):
     with transaction(connection):
-        rows = repositories.get_customer_appointment_rows(
-            connection, business_id, customer_id, appointment_id=appointment_id, include_revision=True)
-        if not rows:
-            raise AppointmentBookingError("APPOINTMENT_NOT_FOUND")
-        row, = rows
-        if cancellation_version(business_id, customer_id, row) != expected_version:
-            raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
-        if row["status"] != "BOOKED":
-            raise AppointmentBookingError("APPOINTMENT_STATUS_FINAL")
-        remaining = datetime.fromisoformat(row["start_datetime"]) - cancellation_now()
-        if not cancellation_policy(connection, business_id).allows(remaining):
-            raise AppointmentBookingError("CUSTOMER_CANCELLATION_CLOSED")
+        cancel_locked(connection, business_id, customer_id, appointment_id, expected_version, now=cancellation_now)
 
-        utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
-        cancelled_at = utc_now.isoformat(sep=" ", timespec="microseconds")
-        revision = next_revision(parse_revision(row["updated_at"]), utc_now)
-        ensure_customer_cancellations(connection)
-        if not repositories.cancel_customer_appointment(
-            connection, business_id, customer_id, appointment_id, cancelled_at=cancelled_at, revision=revision
-        ):
-            raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
-        repositories.record_customer_cancellation(connection, business_id, appointment_id, cancelled_at)
+
+def cancel_locked(connection, business_id, customer_id, appointment_id, expected_version, *, now, authorize_commit=None):
+    """Shared cancellation domain operation; caller owns authorized write transaction."""
+    if not connection.in_transaction:
+        raise RuntimeError("Cancellation requires a write transaction")
+    rows = repositories.get_customer_appointment_rows(
+        connection, business_id, customer_id, appointment_id=appointment_id, include_revision=True)
+    if not rows:
+        raise AppointmentBookingError("APPOINTMENT_NOT_FOUND")
+    row, = rows
+    if cancellation_version(business_id, customer_id, row) != expected_version:
+        raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
+    if row["status"] != "BOOKED":
+        raise AppointmentBookingError("APPOINTMENT_STATUS_FINAL")
+    remaining = datetime.fromisoformat(row["start_datetime"]) - now()
+    if not cancellation_policy(connection, business_id).allows(remaining):
+        raise AppointmentBookingError("CUSTOMER_CANCELLATION_CLOSED")
+
+    utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
+    cancelled_at = utc_now.isoformat(sep=" ", timespec="microseconds")
+    revision = next_revision(parse_revision(row["updated_at"]), utc_now)
+    ensure_customer_cancellations(connection)
+    policy = cancellation_policy(connection, business_id)
+    if authorize_commit is not None:
+        authorize_commit()
+    commit_now = now()
+    if not policy.allows(datetime.fromisoformat(row["start_datetime"]) - commit_now):
+        raise AppointmentBookingError("CUSTOMER_CANCELLATION_CLOSED")
+    if not repositories.cancel_customer_appointment(
+        connection, business_id, customer_id, appointment_id, cancelled_at=cancelled_at, revision=revision,
+        guest_now=commit_now
+    ):
+        raise AppointmentBookingError("APPOINTMENT_VERSION_MISMATCH")
+    repositories.record_customer_cancellation(connection, business_id, appointment_id, cancelled_at)

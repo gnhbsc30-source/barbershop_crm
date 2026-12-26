@@ -8,7 +8,10 @@ import {Customer, CustomerAppointments} from './customer';
 import {GuestBooking, pendingGuestAttempt} from './guest-booking';
 import type {Staff} from './customer';
 import {resourceId} from './transport';
+import type {ResourceId} from './transport';
 import {OwnerCalendar} from './owner-calendar';
+import {OwnerDashboard} from './owner-dashboard';
+import {ownerRequest} from './owner-api';
 import {StaffJoin, StaffEmail} from './staff-invite';
 import {OwnerTeam} from './owner-team';
 import {StaffCalendar} from './staff-calendar';
@@ -39,9 +42,12 @@ function App() {
   const [page, setPage] = useState(() => window.location.pathname.split('/').slice(3).join('/'));
   const [bookingHistoryRevision, setBookingHistoryRevision] = useState(0);
   const [ownerRouteRevision, setOwnerRouteRevision] = useState(0);
+  const [ownerEntryFailed,setOwnerEntryFailed]=useState(false);
+  const [ownerEntryRetry,setOwnerEntryRetry]=useState(0);
   const [ownerSaved, setOwnerSaved] = useState<{token: string; id: string}>();
   // Store only view preferences through a mandatory session revalidation.
   // The old protected calendar and all appointment rows still unmount.
+  const ownerDashboardFilter = useRef<{scope:string;staff?:ResourceId}|undefined>(undefined);
   const ownerCalendarView = useRef<{scope: string; route: number; view: OwnerCalendarView} | undefined>(undefined);
   const ownerAttemptInFlight = useRef<string | undefined>(undefined);
   const slug = decodeURIComponent(window.location.pathname.split('/')[2]);
@@ -65,11 +71,15 @@ function App() {
   const loseSession = useCallback(() => {
     setStaffCode('');
     ownerCalendarView.current = undefined;
+    ownerDashboardFilter.current = undefined;
     ownerAttemptInFlight.current = undefined;
+    setOwnerEntryFailed(false);
     setLogoutPending(false);
     setTenant(undefined);
     setSession(null);
   }, []);
+
+  const loseDashboardScope=useCallback(()=>flushSync(loseSession),[loseSession]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -123,6 +133,7 @@ function App() {
     restoreRequest.current = controller;
     const clearProtectedState = () => {
       ownerAttemptInFlight.current = undefined;
+      setOwnerEntryFailed(false);
       setSession(undefined);
       setTenant(undefined);
     };
@@ -299,6 +310,43 @@ function App() {
     try { resourceId(detailId); } catch { validDetail = false; }
   }
 
+  // Standard owner entry only: wait for the existing authorized setup
+  // endpoint before selecting the draft or published landing. Explicit
+  // deep links, inspection and pending-booking recovery retain their routes.
+  const ownerEntry=(page===''||page==='login') && session?.principal.role==='OWNER' &&
+    matched==='ready' && business?.status==='ready' && !inspection && !ownerAttempt && !logoutPending;
+  useEffect(() => {
+    if (!ownerEntry) return;
+    setOwnerEntryFailed(false);
+    const controller = new AbortController();
+    const active=()=>!controller.signal.aborted && [base,base+'/login'].includes(window.location.pathname);
+    ownerRequest<{requires_apply:boolean}>(slug,'/setup',controller.signal).then(({value}) => {
+      if (!active()) return;
+      if (typeof value?.requires_apply !== 'boolean') {setOwnerEntryFailed(true);return;}
+      const target=value.requires_apply?'owner/setup':'owner/dashboard';
+      window.history.replaceState(null,'',base+'/'+target);
+      setPage(target);setOwnerRouteRevision(value=>value+1);
+    },failure=>{
+      if(!active())return;
+      if(failure instanceof ApiError && failure.status===401)loseSession();
+      else setOwnerEntryFailed(true);
+    });
+    return ()=>controller.abort();
+  },[ownerEntry,page,session,slug,base,loseSession,ownerEntryRetry]);
+
+  // Not a new auth boundary: reuse the existing role, tenant, verification,
+  // inspection and pending-booking recovery conditions before any dashboard
+  // data component mounts. All other routes retain their original shell.
+  if(page==='owner/dashboard' && session?.principal.role==='OWNER' && matched==='ready' &&
+      business?.status==='ready' && !logoutPending && (inspection||!ownerAttempt)) {
+    return <OwnerDashboard key={ownerRouteRevision} slug={slug} base={base} businessName={business.name}
+      readOnly={inspection} busy={busy} initialDay={ownerDay==='9999-12-31'?ownerToday:ownerDay}
+      explicitDay={validDay(ownerRequestedDay)&&ownerRequestedDay!=='9999-12-31'} logout={logout}
+      initialStaff={ownerDashboardFilter.current?.scope===ownerScope?ownerDashboardFilter.current?.staff:undefined}
+      onStaffChange={staff=>{if(ownerScope)ownerDashboardFilter.current={scope:ownerScope,staff};}}
+      onSessionLost={loseDashboardScope} session={session} navigate={navigateOwner} heading={heading} firstOwnerEntry={<FirstOwnerEntry/>} error={error}/>;
+  }
+
   return <main>
     <header className="site-header">
       <FirstOwnerEntry/>
@@ -355,8 +403,13 @@ function App() {
         <a href={base}>חזרה לדף המספרה</a>
       </>
       : !validDetail ? <p role="alert">התור לא נמצא.</p>
+      : ownerEntry ? <section aria-label="כניסה לניהול המספרה">
+        {ownerEntryFailed?<><p role="alert">לא ניתן לבדוק את מצב ההקמה של המספרה. אפשר לנסות שוב.</p>
+          <button type="button" onClick={()=>{setOwnerEntryFailed(false);setOwnerEntryRetry(value=>value+1);}}>ניסיון חוזר</button></>
+          :<p role="status">בודקים את מצב ההקמה של המספרה…</p>}
+      </section>
       : <>
-        <nav aria-label="ניווט ראשי">
+        <nav aria-label="ניווט ראשי" className={session.principal.role==='OWNER'?'owner-primary-nav':undefined}>
           {session.principal.role === 'CUSTOMER' ? <>
             <a href={base} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate(''); } }}>דף המספרה</a>
             {!inspection && <a href={base + '/book'} onClick={event => { if (bookingGuard.current === session.csrf_token) { event.preventDefault(); navigate('appointments'); } }}>קביעת תור</a>}
@@ -364,13 +417,13 @@ function App() {
           </> : session.principal.role === 'STAFF' ?
             <a href={base + '/staff/calendar'}>היומן שלי</a>
           : <>
-            <OwnerLink base={base} target="" navigate={navigateOwner}>דף המספרה</OwnerLink>
-            <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner}>יומן</OwnerLink>
+            <OwnerLink base={base} target="owner/dashboard" navigate={navigateOwner} current={page==='owner/dashboard'}>לוח בקרה</OwnerLink>
+            <OwnerLink base={base} target="owner/calendar" navigate={navigateOwner} current={page==='owner/calendar'}>יומן</OwnerLink>
             {!inspection && <>
-              <OwnerLink base={base} target="owner/book" navigate={navigateOwner}>תור חדש</OwnerLink>
-              <OwnerLink base={base} target="owner/team" navigate={navigateOwner}>צוות והרשאות</OwnerLink>
+              <OwnerLink base={base} target="owner/book" navigate={navigateOwner} current={page==='owner/book'||page==='owner/book/customer'}>תור חדש</OwnerLink>
+              <OwnerLink base={base} target="owner/team" navigate={navigateOwner} current={page==='owner/team'}>צוות והרשאות</OwnerLink>
             </>}
-            <OwnerLink base={base} target="owner/setup" navigate={navigateOwner}>הגדרות המספרה</OwnerLink>
+            <OwnerLink base={base} target="owner/setup" navigate={navigateOwner} current={page==='owner/setup'}>הגדרות המספרה</OwnerLink>
           </>}
         </nav>
         {session.principal.role === 'STAFF' ?

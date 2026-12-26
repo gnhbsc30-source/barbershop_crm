@@ -63,6 +63,38 @@ def set_booking_open(connection, business_id, enabled):
     """, (business_id, enabled))
 
 
+def staff_exists(connection, business_id, staff_id):
+    return connection.execute("SELECT 1 FROM staff WHERE business_id=? AND id=?", (business_id, staff_id)).fetchone() is not None
+
+
+def stop_staff_bookings(connection, business_id, staff_id):
+    return connection.execute("""UPDATE staff SET is_active=0
+        WHERE business_id=? AND id=? AND is_active=1""", (business_id, staff_id)).rowcount == 1
+
+
+def active_staff_keys(connection, business_id):
+    return [str(row[0]) for row in connection.execute(
+        "SELECT id FROM staff WHERE business_id=? AND is_active=1 ORDER BY id", (business_id,))]
+
+
+def booking_stop_supported_staff_keys(connection, business_id, *, separated_membership):
+    """Active cards whose booking stop cannot revoke a legacy STAFF identity."""
+    return [str(row[0]) for row in connection.execute("""
+        SELECT s.id FROM staff s
+        WHERE s.business_id=? AND s.is_active=1
+          AND (? OR s.user_id IS NULL OR EXISTS (
+              SELECT 1 FROM users u
+              WHERE u.business_id=s.business_id AND u.id=s.user_id AND u.role='OWNER'
+          ))
+        ORDER BY s.id
+    """, (business_id, int(separated_membership)))]
+
+
+def has_active_staff(connection, business_id):
+    return connection.execute("SELECT 1 FROM staff WHERE business_id=? AND is_active=1 LIMIT 1",
+                              (business_id,)).fetchone() is not None
+
+
 def overrides(connection, business_id):
     # Rows with preserved staff-specific terms may be reinstated by a draft assignment.
     return _rows(connection, """SELECT service_id, staff_id, duration_minutes, price

@@ -33,6 +33,8 @@ class CalendarPage(StrictModel):
     business_timezone: str
     appointments: list[CalendarAppointment]
     next_cursor: str | None
+    calendar_clock_ready: bool
+    calendar_as_of: str | None
 
 
 class PersonalBookingLinkStaff(StrictModel):
@@ -114,10 +116,11 @@ def calendar(request: Request, context=Depends(require_owner)):
     after = cursor_key(query["cursor"], scope) if "cursor" in query else None
 
     def read(service):
-        timezone, appointments, next_key = service.calendar(
+        timezone, appointments, next_key, clock_ready, as_of = service.calendar(
             start=start, end=end, staff_id=staff, limit=limit, after=after)
         return CalendarPage(business_timezone=timezone, appointments=appointments,
-                            next_cursor=encode_cursor(scope, next_key) if next_key else None)
+                            next_cursor=encode_cursor(scope, next_key) if next_key else None,
+                            calendar_clock_ready=clock_ready, calendar_as_of=as_of)
 
     return execute_owner(request, context, read)
 

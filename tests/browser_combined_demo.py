@@ -44,6 +44,9 @@ def test_combined_owner_join_booking(guest_clock,width):
                     expect(page.get_by_role('heading',name='הגדרות המספרה')).to_be_visible()
                 enter()
                 draft_url=page.url
+                nav=page.get_by_role('navigation',name='ניווט ראשי')
+                expect(nav.locator('[aria-current="page"]')).to_have_count(1)
+                expect(nav.get_by_role('link',name='הגדרות המספרה',exact=True)).to_have_attribute('aria-current','page')
                 calendar_url=draft_url.replace('/owner/setup','/owner/calendar')
                 booking_day_url=calendar_url+'?date=2027-01-04'
                 page.get_by_label('מנהל בלבד',exact=True).check()
@@ -138,7 +141,14 @@ def test_combined_owner_join_booking(guest_clock,width):
                 # Verification redirects asynchronously. Observe the actual signed-in
                 # destination before navigating to a different URL; otherwise the
                 # application's redirect can abort or replace the test's deep link.
-                expect(page).to_have_url(calendar_url)
+                expect(page).to_have_url(calendar_url.replace('/owner/calendar','/owner/dashboard'))
+                expect(page.get_by_role('heading',name='התור הבא בכל הצוות',exact=True)).to_be_visible()
+                page.get_by_label('תאריך בלוח הבקרה').fill('2027-01-04')
+                dashboard_entry=page.locator(f'.dashboard-agenda [data-appointment-id="{booking["id"]}"]')
+                expect(dashboard_entry).to_have_count(1)
+                expect(dashboard_entry).to_contain_text('אורח סינתטי')
+                page.get_by_role('link',name='ליומן המלא',exact=True).click()
+                expect(page).to_have_url(booking_day_url)
                 expect(page.get_by_role('heading',name='יומן תורים',exact=True)).to_be_visible()
                 date_input=page.get_by_label('תאריך ביומן',exact=True)
                 date_input.fill('2027-01-04')
@@ -201,6 +211,11 @@ def test_inspection_calendar_setup_and_public_link(tmp_path, width):
             notice = page.get_by_text('עותק משוחזר לצפייה בלבד. ההזמנות סגורות.', exact=True)
             expect(page.get_by_role('heading', name='יומן תורים')).to_be_visible()
             expect(notice).to_be_visible()
+            nav=page.get_by_role('navigation',name='ניווט ראשי')
+            expect(nav.locator('[aria-current="page"]')).to_have_count(1)
+            expect(nav.get_by_role('link',name='יומן',exact=True)).to_have_attribute('aria-current','page')
+            expect(nav.get_by_role('link',name='תור חדש',exact=True)).to_have_count(0)
+            expect(nav.get_by_role('link',name='צוות והרשאות',exact=True)).to_have_count(0)
             expect(page.get_by_text('קישורי הזמנה אישיים')).to_have_count(0)
             page.get_by_role('link', name='הגדרות המספרה').click()
             expect(page.get_by_label('שם המספרה', exact=True)).to_be_disabled()

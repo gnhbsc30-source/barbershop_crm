@@ -414,6 +414,10 @@ def test_only_approved_routes_and_no_cors(client):
     guest = "/api/v1/public/businesses/{slug}/barbers/{handle}/guest"
     guest_methods = {"services": "get", "slots": "get", "booking": "post", "resolve": "post",
                      "claim/challenge": "post", "claim/signup": "post", "claim/account": "post"}
+    # Explicit owner stop-bookings is a normal authenticated setup action.
+    # Ending the staff identity (end_work) additionally requires the opt-in
+    # synthetic staff-email launcher; the normal route cannot do that.
+    owner_stop = "/api/v1/owner/setup/staff/{staff_id}/stop-bookings"
     # Approved synthetic join routes retain exact method allowlisting.
     new_staff_methods = {
         "/api/v1/owner/staff-invites": "get",
@@ -440,7 +444,8 @@ def test_only_approved_routes_and_no_cors(client):
                                           "/api/v1/owner/setup", "/api/v1/owner/setup/publish", "/api/v1/owner/booking-links",
                                           "/api/v1/staff/appointments",
                                           "/api/v1/public/businesses/{slug}", "/api/v1/public/businesses/{slug}/barbers/{handle}",
-                                          f"{AUTH}/tenant-context/{{slug}}", "/api/v1/customer/available-slots"} | {f"{guest}/{route}" for route in guest_methods} | new_staff_methods.keys()
+                                          f"{AUTH}/tenant-context/{{slug}}", "/api/v1/customer/available-slots", owner_stop} | {f"{guest}/{route}" for route in guest_methods} | new_staff_methods.keys()
+    assert set(app.openapi()["paths"][owner_stop]) == {"post"}
     for path, method in new_staff_methods.items():
         assert set(app.openapi()["paths"][path]) == {method}
     for route, method in guest_methods.items():

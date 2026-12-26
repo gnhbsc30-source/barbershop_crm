@@ -23,7 +23,7 @@ def show_page(page):
 
 
 @pytest.mark.parametrize('width,drop', [
-    (320, 'otp-hidden'), (320, 'background'), (320, 'late'), (320, 'resume'),
+    (320, 'otp-hidden'), (320, 'background'), (320, 'late'), (320, 'late-before'), (320, 'resume'),
     (320, None), (320, 'negative'), (320, 'exit'), (320, 'back'), (1280, 'history'),
     (320, 'stale'), (320, 'visibility'), (320, 'expiry'), (1280, 'read'), (320, 'start'),
     (320, 'verify'), (320, 'expired'), (320, 'booking'), (320, 'stalled'), (320, 'fragment'),
@@ -51,16 +51,33 @@ def test_guest_view_browser(pilot, width, drop, monkeypatch):
         if drop == 'negative' and name == 'booking':
             route.abort()
             return
+        # Explicitly order revocation relative to the server's read, not
+        # merely to the browser's request event (which precedes the relay).
+        if drop == 'late-before' and name == 'read' and counts[name] == 1:
+            execute(path, "UPDATE customers SET phone='0500000001'")
         result = client.request(request.method, url.path + ('?' + url.query if url.query else ''),
                                 headers=request.all_headers(), content=request.post_data_buffer)
         client.cookies.clear()
+        if drop == 'late-before' and name == 'read' and counts[name] == 1:
+            assert result.status_code == 403
+            assert result.json() == {'error': {'code': 'GUEST_VIEW_DENIED'}}
         if drop == 'expiry' and name == 'verify':
             now[0] = 298
         if drop == 'expiry' and name == 'read' and counts[name] == 1:
             assert result.headers['X-View-TTL-Ms'] == '2000'
             now[0] = 300
         if name == 'read' and drop in ('late', 'resume') and counts[name] == (1 if drop == 'late' else 2):
+            if drop == 'late':
+                # Capture a genuinely authorized projection before revoking it.
+                # Keep the HTTP response stalled until its display TTL elapses.
+                assert result.status_code == 200
+                assert result.json()['services'] == ['Demo cut']
+                execute(path, "UPDATE customers SET phone='0500000001'")
             held.append((route, result))
+            if drop == 'late':
+                # Test-only barrier: a browser request event does not imply
+                # the relay has completed the server read and captured it.
+                page.evaluate("window.__heldGuestRead = true")
             return
         if name == 'read' and ((drop in ('stale', 'visibility') and counts[name] == 2)
                                or (drop == 'visibility' and counts[name] == 3)):
@@ -88,6 +105,11 @@ def test_guest_view_browser(pilot, width, drop, monkeypatch):
             page.get_by_label('טלפון', exact=True).fill(MOBILE)
             page.get_by_role('button', name='אישור וקביעת תור').click()
             link = page.get_by_role('link', name='צפייה בתור עם קוד לנייד')
+            if drop is None:
+                expect(page.get_by_text('שמרו את הקישור האישי במקום בטוח.', exact=False)).to_be_visible()
+                expect(page.get_by_text('הוא תקף עד תחילת התור; בכל חיבור חדש נדרש קוד חד־פעמי לנייד.', exact=False)).to_be_visible()
+                assert not page.get_by_text('הקישור אישי וחד־פעמי.', exact=False).count()
+                expect(link).to_be_visible()
             if drop in ('booking', 'stalled'):
                 if drop == 'stalled':
                     expect(page.get_by_role('alert')).to_contain_text('לא התקבל אישור')
@@ -164,13 +186,16 @@ def test_guest_view_browser(pilot, width, drop, monkeypatch):
                 assert 'verify' not in counts and 'read' not in counts
                 return
             if drop == 'expired':
-                execute(path, 'UPDATE guest_views SET expires=0')
+                execute(path, 'UPDATE guest_view_challenges SET expires=0')
             field.fill(inbox[0][1])
             if drop == 'late':
                 with page.expect_request('**/guest-view/read'):
                     field.press('Enter')
                 expect(page.get_by_role('status')).to_be_visible()
-                execute(path, "UPDATE customers SET phone='0500000001'")
+                # The relay captures the authorized response, then revokes
+                # it. Wait for its explicit barrier before advancing time.
+                page.wait_for_function("window.__heldGuestRead === true")
+                assert len(held) == 1
                 page.clock.fast_forward(5001)
                 route, result = held.pop()
                 assert result.status_code == 200
@@ -179,6 +204,11 @@ def test_guest_view_browser(pilot, width, drop, monkeypatch):
                 assert not page.get_by_text('Demo cut').count()
                 return
             field.press('Enter')
+            if drop == 'late-before':
+                expect(page.get_by_role('alert')).to_contain_text('אין גישה')
+                assert not page.get_by_text('Demo cut').count()
+                assert counts['read'] == 1
+                return
             if drop == 'expired':
                 expect(page.get_by_role('alert')).to_contain_text('אין גישה')
                 assert field.count() == 0 and 'read' not in counts
@@ -337,5 +367,74 @@ def test_competing_tabs(pilot, race):
             assert not a.get_by_text('Demo cut').count()
             expect(b.get_by_text('Demo cut')).to_be_visible()
             assert len(get_appointments(path)) == 2
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('width', [320, 1280])
+def test_d1_reopen_original_link_and_terminal_receipt(pilot, width, monkeypatch):
+    from contextlib import closing
+    from test_guest_view_d1 import another, owner_login, change
+    client, path, inbox = pilot
+    origin = client.headers['Origin']
+    _, token = book(client, salon(client), slot_index=4)
+    tick = [0]
+    monkeypatch.setattr('app.services.guest_view.monotonic', lambda: tick[0])
+    original = origin + '/guest-view#' + token
+
+    def relay(route):
+        request = route.request
+        url = urlsplit(request.url)
+        result = client.request(request.method, url.path + ('?' + url.query if url.query else ''),
+                                headers=request.all_headers(), content=request.post_data_buffer)
+        client.cookies.clear()
+        route.fulfill(status=result.status_code, headers=dict(result.headers), body=result.content)
+
+    def enter(browser):
+        page = browser.new_page(viewport={'width': width, 'height': 840}, timezone_id='Asia/Jerusalem')
+        page.clock.install(time=datetime(2027, 1, 4, 6, tzinfo=timezone.utc))
+        page.route('**/*', relay)
+        page.goto(original)
+        assert page.url == origin + '/guest-view'
+        assert page.get_by_text('Demo cut').count() == 0
+        page.get_by_role('button', name='בקשת קוד לנייד המדומה').click()
+        field = page.get_by_label('קוד חד־פעמי')
+        expect(field).to_be_visible()
+        field.fill(inbox[-1][1])
+        field.press('Enter')
+        return page
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=environ.get('BARBERSHOP_CHROMIUM_EXECUTABLE'))
+        try:
+            first = enter(browser)
+            expect(first.get_by_text('Demo cut')).to_be_visible()
+            first.context.close()
+            tick[0] += 60
+            second = enter(browser)
+            expect(second.get_by_text('Demo cut')).to_be_visible()
+            with closing(another(client)) as owner:
+                headers = owner_login(owner)
+                # The fixture freezes the guest clock; owner mutations need
+                # the identical deterministic business-local clock.
+                from app.services import owner_appointments
+                class Clock(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return datetime(2027,1,4,8,tzinfo=tz)
+                monkeypatch.setattr(owner_appointments, 'datetime', Clock)
+                cancelled = change(owner, headers, {'status': 'CANCELLED'}, cancel=True)
+                assert cancelled.status_code == 200, cancelled.text
+            second.clock.fast_forward(5001)
+            expect(second.get_by_role('alert')).to_contain_text('אין גישה')
+            assert not second.get_by_text('Demo cut').count()
+            second.context.close()
+            third = enter(browser)
+            expect(third.get_by_role('heading', name='התור בוטל')).to_be_visible()
+            assert third.get_by_text('Demo cut').count() == 0
+            assert third.get_by_text('Demo barber').count() == 0
+            assert third.get_by_text('80.00', exact=False).count() == 0
+            assert len(get_appointments(path)) == 1
+            assert len(inbox) == 3
         finally:
             browser.close()

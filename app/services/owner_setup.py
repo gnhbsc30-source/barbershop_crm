@@ -8,7 +8,7 @@ import unicodedata
 
 from pydantic import ValidationError, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.db import database, owner_setup as store, repositories
+from app.db import database, owner_setup as store, repositories, staff_invites
 from app.services import customer_cancellation
 from app.services.appointments import AppointmentService
 from app.services.booking_confirmation import effective_service_terms, format_cents, real_to_cents
@@ -125,6 +125,12 @@ class DraftWrite(Strict):
     configuration: Configuration
 
 
+class StopStaffBookings(Strict):
+    end_work: bool = False
+    revision: int = Field(ge=0, lt=2**53 - 1)
+    confirm: bool
+
+
 class Publish(Strict):
     action: Literal["apply", "open", "pause"] = "apply"
     revision: int = Field(ge=0, lt=2**53 - 1)
@@ -148,10 +154,11 @@ def customer_booking_open(connection, business_id, closed_business_id):
 
 
 class OwnerSetup:
-    def __init__(self, connection, business_id, closed_business_id):
+    def __init__(self, connection, business_id, closed_business_id, *, departure_supported=False):
         self.db = connection
         self.business = business_id
         self.closed_business = closed_business_id
+        self.departure_supported = departure_supported
         self.appointments = AppointmentService(connection)
 
     def _effective_overrides(self, config):
@@ -178,6 +185,10 @@ class OwnerSetup:
         config = json.loads(row["draft"]) if row else store.configuration(self.db, self.business)
         return {
             "revision": row["revision"] if row else 0,
+            "departure_supported": self.departure_supported,
+            "live_bookable_staff_keys": store.active_staff_keys(self.db, self.business),
+            "booking_stop_supported_staff_keys": store.booking_stop_supported_staff_keys(
+                self.db, self.business, separated_membership=self.departure_supported),
             "configuration": config,
             "effective_overrides": self._effective_overrides(config),
             "requires_apply": _requires_apply(row, self.business, self.closed_business),
@@ -255,6 +266,52 @@ class OwnerSetup:
                 return True
             day += timedelta(days=1)
         return False
+
+    def stop_staff_bookings(self, staff_id, data):
+        """Stop a live card, not a staff account. Last-card closure is atomic."""
+        if not data.confirm:
+            raise SetupError("SETUP_CONFIRMATION_REQUIRED")
+        with database.transaction(self.db):
+            row = store.read_setup(self.db, self.business)
+            if data.revision != (row["revision"] if row else 0):
+                raise SetupError("SETUP_REVISION_CHANGED")
+            if _requires_apply(row, self.business, self.closed_business):
+                raise SetupError("SETUP_APPLY_REQUIRED")
+            was_open = customer_booking_open(self.db, self.business, self.closed_business)
+            if data.end_work:
+                if not self.departure_supported or not store.staff_exists(self.db, self.business, staff_id):
+                    raise SetupError("SETUP_STAFF_NOT_ACTIVE")
+                # Existing account-block primitive only targets STAFF role, so a
+                # bookable owner retains the owner login. Consume pending invites
+                # too, so a later explicit return cannot revive an old invitation.
+                staff_invites.block_access(self.db, self.business, staff_id)
+                staff_invites.consume_card(self.db, self.business, staff_id)
+                store.stop_staff_bookings(self.db, self.business, staff_id)
+            else:
+                if str(staff_id) not in store.active_staff_keys(self.db, self.business):
+                    raise SetupError("SETUP_STAFF_NOT_ACTIVE")
+                if str(staff_id) not in store.booking_stop_supported_staff_keys(
+                        self.db, self.business, separated_membership=self.departure_supported):
+                    # Legacy STAFF identity still depends on card.is_active.
+                    # Never present a booking-only action that revokes login.
+                    raise SetupError("SETUP_STAFF_BOOKING_STOP_REQUIRES_SEPARATE_MEMBERSHIP")
+                if not store.stop_staff_bookings(self.db, self.business, staff_id):
+                    raise SetupError("SETUP_STAFF_NOT_ACTIVE")
+            # A draft may contain unrelated unpublished changes. Preserve them,
+            # but never leave a stopped card active in that saved draft.
+            draft = json.loads(row["draft"]) if row else store.configuration(self.db, self.business)
+            for member in draft["staff"]:
+                if member["key"] == str(staff_id):
+                    member["active"] = False
+            store.save(self.db, self.business, data.revision + 1, draft,
+                       store.managed_snapshot(self.db, self.business),
+                       first_opening=bool(row and row["first_opening"]))
+            # Count actual canonical cards after the write, under the same
+            # BEGIN IMMEDIATE lock. Drafts, blocked accounts and full schedules
+            # do not determine this gate; adding a card cannot reopen it.
+            store.set_booking_open(self.db, self.business,
+                                   was_open and store.has_active_staff(self.db, self.business))
+            return self._view()
 
     def publish(self, data):
         if not data.confirm:

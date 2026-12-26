@@ -154,3 +154,38 @@ def test_setup_draft_and_first_booking_survive_real_restarts(two_businesses):
                 expect(owner.get_by_role("heading",name="מספרת ההקמה",exact=True)).to_be_visible()
         finally:
             chromium.close()
+
+
+def test_legacy_linked_staff_no_booking_only_affordance(two_businesses):
+    """Actual normal-owner screen; do not promise legacy account retention."""
+    from urllib.parse import urlsplit
+    from test_tenant_context import browser
+    from test_staff_calendar_api import provision_staff
+    path,codes=two_businesses
+    with browser() as client:
+        provision_staff(path,account=20,staff=1)
+        with sync_playwright() as pw:
+            chromium=pw.chromium.launch(executable_path=os.environ.get('BARBERSHOP_CHROMIUM_EXECUTABLE'))
+            try:
+                page=chromium.new_page(viewport={'width':320,'height':840})
+                def relay(route):
+                    req=route.request
+                    url=urlsplit(req.url)
+                    assert url.netloc==urlsplit(DEVELOPMENT_ORIGIN).netloc
+                    response=client.request(req.method,url.path+('?' + url.query if url.query else ''),
+                                            headers=req.all_headers(),content=req.post_data_buffer)
+                    client.cookies.clear()
+                    route.fulfill(status=response.status_code,headers=dict(response.headers),body=response.content)
+                page.route('**/*',relay)
+                page.goto(DEVELOPMENT_ORIGIN+'/b/first/owner/setup')
+                page.get_by_label('קוד גישה').fill(codes['OWNER'])
+                page.get_by_role('button',name='כניסה',exact=True).click()
+                legacy=page.get_by_role('group',name='ספר 1',exact=True)
+                unlinked=page.get_by_role('group',name='ספר 2',exact=True)
+                expect(legacy.get_by_text('עצירת הזמנות בלבד אינה זמינה',exact=False)).to_be_visible()
+                expect(legacy.get_by_role('button',name='הפסקת הזמנות לספר זה')).to_have_count(0)
+                expect(legacy.get_by_label('השבתה גם חוסמת',exact=False)).to_be_visible()
+                expect(unlinked.get_by_role('button',name='הפסקת הזמנות לספר זה')).to_be_visible()
+                assert page.evaluate('document.documentElement.scrollWidth') <= 320
+            finally:
+                chromium.close()

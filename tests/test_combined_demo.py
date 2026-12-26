@@ -204,6 +204,7 @@ def test_synthetic_storage_survives_launcher_restart(tmp_path, monkeypatch, gues
             published = client.get('/api/v1/owner/setup').json()
             assert published['open'] is True
             barber = int(published['configuration']['staff'][0]['key'])
+            assert published['booking_stop_supported_staff_keys'] == [str(barber)]
             service = int(published['configuration']['services'][0]['key'])
             invite = client.post(f'/api/v1/owner/staff-invites/{barber}', headers=owner_headers)
             assert invite.status_code == 200, invite.text
@@ -227,7 +228,12 @@ def test_synthetic_storage_survives_launcher_restart(tmp_path, monkeypatch, gues
             assert booked.status_code == 201, booked.text
 
             salon_owner = enter('salon@example.test')
-            assert salon_owner['target'] == f'/b/{slug}/owner/calendar'
+            assert salon_owner['target'] == f'/b/{slug}/owner/dashboard'
+            # The legacy invite acceptance linked this card to a STAFF
+            # identity. Only the runtime booking-only-stop eligibility
+            # changes. Everything persisted before the join must be intact.
+            post_join = client.get('/api/v1/owner/setup').json()
+            assert post_join == {**published, 'booking_stop_supported_staff_keys': []}
             owner_entry, = owner_calendar = calendar('owner')
             assert owner_entry['start_datetime'] == start
             assert int(owner_entry['staff_id']) == barber
@@ -238,7 +244,7 @@ def test_synthetic_storage_survives_launcher_restart(tmp_path, monkeypatch, gues
             assert staff_entry['appointment_id'] == owner_entry['appointment_id']
             assert staff_entry['start_datetime'] == start
             saved_state.update(app=app, draft_target=draft_owner['target'], draft=draft,
-                               salon_target=salon_owner['target'], published=published,
+                               salon_target=salon_owner['target'], published=post_join,
                                barber_code=barber_code, owner_calendar=owner_calendar,
                                staff_calendar=staff_calendar)
 

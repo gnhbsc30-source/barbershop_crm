@@ -1,5 +1,6 @@
 """T-12 and T-14 through the disposable launcher's HTTP boundary."""
 from contextlib import closing
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -51,11 +52,11 @@ def salon(client, label='first'):
     return f'/api/v1/public/businesses/{slug}/barbers/{card}/guest', saved['configuration']['services'][0]['key']
 
 
-def book(client, shop, key='a'):
+def book(client, shop, key='a', slot_index=0):
     root, service = shop
     slots = client.get(root+f'/slots?date=2027-01-04&service_id={service}').json()
     payload = {'attempt_key': key*64, 'name': 'Demo Guest', 'phone': MOBILE,
-               'start_datetime': slots['slots'][0]['start_datetime'], 'service_ids': [int(service)],
+               'start_datetime': slots['slots'][slot_index]['start_datetime'], 'service_ids': [int(service)],
                'confirmation': confirmation(slots)}
     response = client.post(root+'/booking', json=payload)
     assert response.status_code == 201
@@ -126,7 +127,7 @@ def test_scope_and_rotation(pilot):
         for i in (1, 2, 3):
             expected.extend((i, event) for event in ('link', 'challenge', 'session', 'view'))
             if i != 3:
-                expected.append((i, 'revoked'))
+                expected.append((i, 'session_revoked'))
         assert events == expected
 
 
@@ -139,7 +140,7 @@ def test_proofs_and_replay(pilot):
     assert client.post(API+'/start', json={'link': 'bad'}).status_code == 422
     assert not inbox
     challenge, body = start(client, inbox, link)
-    cookie = client.cookies.get('synthetic_guest_view')
+    cookie = client.cookies.get('synthetic_guest_challenge')
     # Starting again is throttled until the cooldown, consumption requires OTP.
     assert client.post(API+'/start', json={'link': link}).status_code == 429
     assert len(inbox) == 1
@@ -151,9 +152,10 @@ def test_proofs_and_replay(pilot):
     assert cookie != client.cookies.get('synthetic_guest_view')
     assert read(client, challenge).status_code == 403
     client.cookies.clear()
-    client.cookies.set('synthetic_guest_view', cookie)
+    client.cookies.set('synthetic_guest_challenge', cookie)
     assert client.post(API+'/verify', headers=challenge, json=body).status_code == 403
-    assert client.post(API+'/start', json={'link': link}).status_code == 403
+    # Durable link still observes the resend cooldown; the OTP was single-use.
+    assert client.post(API+'/start', json={'link': link}).status_code == 429
     assert len(get_appointments(path)) == 1
 
 
@@ -162,9 +164,9 @@ def test_expiry(pilot, monkeypatch, stage):
     from app.services import guest_view
     client, _, inbox = pilot
     monkeypatch.setattr(guest_view, 'monotonic', lambda: 0)
-    _, link = book(client, salon(client))
+    payload, link = book(client, salon(client))
     if stage == 'link':
-        monkeypatch.setattr(guest_view, 'monotonic', lambda: 900)
+        monkeypatch.setattr(guest_view, 'business_now', lambda: datetime.fromisoformat(payload['start_datetime']))
         result = client.post(API+'/start', json={'link': link})
         assert not inbox
     elif stage == 'challenge':
@@ -324,7 +326,9 @@ def test_retry_lost_start_and_throttle(pilot, monkeypatch):
     assert client.post(API+'/verify', headers=old, json=body).status_code == 403
     assert client.post(API+'/verify', headers=challenge, json=fresh).status_code == 200
     clock[0] += 60
-    assert client.post(API+'/start', json={'link': link}).status_code == 403
+    # Approved D1 allows a fresh OTP/session on the original link.
+    assert read(client, authorize(client, inbox, link)).status_code == 200
+    assert client.post(API+'/verify', headers=challenge, json=fresh).status_code == 403
 
 
 @pytest.mark.parametrize('failure', ['commit', 'delivery'])
@@ -345,7 +349,7 @@ def test_challenge_consistency(pilot, monkeypatch, failure, caplog, capsys):
 
     def broken(phone, code):
         with closing(open_development_database(path)) as db:
-            observed.append(db.execute('SELECT stage FROM guest_views').fetchone()[0])
+            observed.append(db.execute('SELECT COUNT(*) FROM guest_view_challenges').fetchone()[0])
         secrets.append(code)
         raise OSError(f'private failure {phone} {code} {link}')
 
@@ -356,10 +360,11 @@ def test_challenge_consistency(pilot, monkeypatch, failure, caplog, capsys):
     result = client.post(API+'/start', json={'link': link})
     assert result.status_code == 503 and not inbox and 'private' not in result.text
     with closing(open_development_database(path)) as db:
-        assert tuple(db.execute('SELECT stage,code_hash FROM guest_views').fetchone()) == ('link', None)
+        assert db.execute('SELECT stage FROM guest_views').fetchone()[0] == 'active'
+        assert db.execute('SELECT COUNT(*) FROM guest_view_challenges').fetchone()[0] == 0
         events = [r[0] for r in db.execute('SELECT event FROM guest_view_audit')]
         assert ('delivery_failed' in events) == (failure == 'delivery')
-        assert observed == (['challenge'] if failure == 'delivery' else [])
+        assert observed == ([1] if failure == 'delivery' else [])
         out, err = capsys.readouterr()
         recorded = result.text + caplog.text + out + err + str(events)
         assert not any(value in recorded for value in secrets)
@@ -372,13 +377,13 @@ def test_two_starts_same_predecessor(pilot):
     authorize(client, inbox, links[0])
     previous = client.cookies.get('synthetic_guest_view')
     first, body = start(client, inbox, links[1])
-    delayed = client.cookies.get('synthetic_guest_view')
+    delayed = client.cookies.get('synthetic_guest_challenge')
     client.cookies.clear()
     client.cookies.set('synthetic_guest_view', previous, domain='127.0.0.1', path=API)
     second, other = start(client, inbox, links[2])
     assert client.post(API+'/verify', headers=second, json=other).status_code == 200
     client.cookies.clear()
-    client.cookies.set('synthetic_guest_view', delayed)
+    client.cookies.set('synthetic_guest_challenge', delayed)
     assert client.post(API+'/verify', headers=first, json=body).status_code == 403
 
 
@@ -402,7 +407,8 @@ def test_restore_active_snapshot_for_inspection(pilot, tmp_path):
         backup.backup(copy)
         assert copy.execute('PRAGMA integrity_check').fetchone() == ('ok',)
         assert copy.execute('SELECT stage FROM guest_views ORDER BY appointment_id').fetchall() == [
-            ('session',), ('link',)]
+            ('active',), ('active',)]
+        assert copy.execute('SELECT appointment_id FROM guest_view_sessions').fetchall() == [(1,)]
     assert len(get_appointments(restored)) == 2
     app, origin = _application(restored, test_port=18773, inspection=True)
     with TestClient(app, base_url=origin, client=('127.0.0.1', 12345)) as inspection:
@@ -488,7 +494,7 @@ def test_parallel_verification_consumes_proof_once(pilot):
     client, _, inbox = pilot
     _, link = book(client, salon(client))
     challenge, body = start(client, inbox, link)
-    headers = {**challenge, 'Cookie': 'synthetic_guest_view=' + client.cookies.get('synthetic_guest_view')}
+    headers = {**challenge, 'Cookie': 'synthetic_guest_challenge=' + client.cookies.get('synthetic_guest_challenge')}
     ready = Barrier(2, timeout=5)
 
     def verify():
@@ -501,7 +507,7 @@ def test_parallel_verification_consumes_proof_once(pilot):
     assert winner.status_code == 200 and replay.status_code == 403
     assert 'set-cookie' not in replay.headers
     assert read(client, {'X-CSRF-Token': winner.json()['csrf_token']}).status_code == 200
-    assert client.post(API+'/start', json={'link': link}).status_code == 403
+    assert client.post(API+'/start', json={'link': link}).status_code == 429
 
 
 def test_delayed_start_cannot_replace_newer_authorization(pilot):
@@ -532,7 +538,7 @@ def test_delayed_start_cannot_replace_newer_authorization(pilot):
         late = delayed.result()
     assert late.status_code == 200
     stale = {'X-CSRF-Token': late.json()['csrf_token'],
-             'Cookie': 'synthetic_guest_view=' + late.cookies.get('synthetic_guest_view')}
+             'Cookie': 'synthetic_guest_challenge=' + late.cookies.get('synthetic_guest_challenge')}
     assert client.post(API+'/verify', headers=stale, json={'code': inbox[1][1]}).status_code == 403
     assert read(client, {**proof, 'Cookie': 'synthetic_guest_view=' + active}).status_code == 200
 

@@ -18,6 +18,9 @@ def test_web_serves_known_routes_only(tmp_path, monkeypatch):
     assert client.get("/b/example/book/barber/1/availability").status_code == 200
     assert client.get("/b/example/book/barber/01").status_code == 404
     assert client.get("/b/example/staff/calendar").status_code == 200
+    assert client.get("/b/example/owner/dashboard").status_code == 200
+    assert client.get("/b/example/staff/dashboard").status_code == 404
+    assert client.get("/b/example/owner/dashboard/private").status_code == 404
     assert client.get("/b/example/staff/settings").status_code == 404
     assert client.head("/b/example").content == b""
     assert client.get("/b/example/not-a-route").status_code == 404

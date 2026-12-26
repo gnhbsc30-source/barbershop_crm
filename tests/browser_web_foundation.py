@@ -80,6 +80,8 @@ def test_chromium_web_foundation(two_businesses, monkeypatch):
             expect(page.get_by_role("heading", level=1)).to_have_text("Synthetic Development Barbershop")
             sign_in("CUSTOMER")
             expect(page.get_by_role("link", name="קביעת תור")).to_be_visible()
+            expect(page).to_have_url(DEVELOPMENT_ORIGIN + "/b/first")
+            expect(page.get_by_role("heading",name="התור הבא בכל הצוות",exact=True)).to_have_count(0)
             assert page.evaluate("localStorage.length + sessionStorage.length") == 0
             assert codes["CUSTOMER"] not in page.url
             session = next(cookie for cookie in page.context.cookies() if cookie["name"] == "barbershop_dev_session")
@@ -286,7 +288,13 @@ def test_cross_tab_revalidation_and_long_branding(two_businesses):
             visit(first, "/b/first")
             expect(first.locator("h1 bdi")).to_have_text(mixed_name)
             sign_in(first, codes["OWNER"])
-            expect(first.get_by_role("link", name="יומן")).to_be_visible()
+            # Published owner entry redirects asynchronously; assert the
+            # actual destination and semantic primary-navigation target.
+            expect(first).to_have_url(DEVELOPMENT_ORIGIN + "/b/first/owner/dashboard")
+            expect(first.get_by_role("heading", name="התור הבא בכל הצוות", exact=True)).to_be_visible()
+            primary=first.get_by_role("navigation",name="ניווט ראשי")
+            expect(primary.get_by_role("link",name="יומן",exact=True)).to_be_visible()
+            expect(primary).to_have_count(1)
             for zoom in (1, 2):
                 first.evaluate("zoom => { document.documentElement.style.zoom = zoom; }", zoom)
                 assert first.evaluate("document.documentElement.scrollWidth <= innerWidth")

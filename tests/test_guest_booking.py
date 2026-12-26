@@ -31,6 +31,9 @@ def guest_clock(monkeypatch):
         monkeypatch.setattr(module, "datetime", Frozen)
     monkeypatch.setattr(booking_clock, "scheduling_clock_ready", lambda zone: zone == "Asia/Jerusalem")
     monkeypatch.setattr(guest_booking, "_budget", {})
+    # Synthetic viewer civil-time tests use a fixed instant before the booked
+    # day slots; OTP/session monotonic clocks are controlled independently.
+    monkeypatch.setattr("app.services.guest_view.business_now", lambda: datetime(2027, 1, 4, 8))
 
 
 def quote_payload(client, key="a"*64):
