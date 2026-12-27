@@ -273,7 +273,7 @@ def test_launcher_default_storage_is_temporary(monkeypatch):
 
 
 @pytest.mark.parametrize('problem', [
-    'existing', 'missing', 'unmarked', 'extra-file', 'linked-directory',
+    'existing', 'missing', 'unmarked', 'extra-file', 'unsafe-journal', 'linked-directory',
     'linked-parent', 'linked-database', 'linked-marker', 'replaced-database', 'wrong-marker', 'in-use',
 ])
 def test_launcher_refuses_ambiguous_storage(tmp_path, monkeypatch, capsys, problem):
@@ -299,7 +299,16 @@ def test_launcher_refuses_ambiguous_storage(tmp_path, monkeypatch, capsys, probl
         storage.mkdir(mode=0o700)
         db.write_bytes(b'unrelated data')
     elif problem == 'extra-file':
-        (storage / (db.name + '-journal')).touch()
+        # An unrelated file is invalid even when privately owned. Do not use
+        # a rollback journal here: a private, nonhot journal can be genuine
+        # SQLite crash residue, including one with a zero-length header.
+        extra = storage / 'unrelated.tmp'
+        extra.write_bytes(b'unrelated synthetic file')
+        extra.chmod(0o600)
+    elif problem == 'unsafe-journal':
+        journal = storage / (db.name + '-journal')
+        journal.write_bytes(b'')
+        journal.chmod(0o644)
     elif problem in {'linked-directory', 'linked-parent'}:
         link = tmp_path / 'link'
         link.symlink_to(storage if problem == 'linked-directory' else tmp_path, target_is_directory=True)
@@ -321,12 +330,22 @@ def test_launcher_refuses_ambiguous_storage(tmp_path, monkeypatch, capsys, probl
     def contents():
         return {item.name: item.read_bytes() for item in storage.iterdir()} if storage.exists() else None
 
+    def modes():
+        return {item.name: item.lstat().st_mode for item in storage.iterdir()} if storage.exists() else None
+
     before = contents()
+    before_modes = modes()
     active = first_owner_demo._durable_database(storage, create=False) if problem == 'in-use' else nullcontext()
     with active, pytest.raises(SystemExit, match='2'):
         first_owner_demo.main(args)
-    assert 'Synthetic storage refused' in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert 'Synthetic storage refused' in error
+    if problem == 'extra-file':
+        assert 'Storage has missing or unexpected files' in error
+    elif problem == 'unsafe-journal':
+        assert 'Expected a private, locally owned file: ' + journal.name in error
     assert contents() == before
+    assert modes() == before_modes
 
 
 def test_internal_bookings_and_moves_before_opening_and_during_pause(guest_clock):
