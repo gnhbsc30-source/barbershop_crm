@@ -289,6 +289,103 @@ def test_refuses_unsafe_storage(tmp_path, unexpected):
         assert journal.is_symlink() or journal.exists() or unexpected == 'wal'
 
 
+@pytest.mark.parametrize('journal_size', [0, 512], ids=['empty', 'zero-header'])
+def test_private_nonhot_journal_preserves_booking_and_requires_resolved_backup(scenario, journal_size):
+    """A legitimate pre-header crash residue is not an unrelated file.
+
+    Live recovery leaves the original identity and booking intact. Offline copy
+    remains stricter until a subsequent real booking transaction clears the
+    journal. Explicit file modes keep this contract independent of umask.
+    """
+    from hashlib import sha256
+    from stat import S_IMODE
+
+    storage, root, payload, _, _ = scenario
+    path = storage / DATABASE_NAME
+    marker = storage / MARKER_NAME
+    journal = storage / (DATABASE_NAME + '-journal')
+    destination = storage.parent / 'snapshot'
+    tables = ('appointments', 'customers', 'appointment_items', 'guest_booking_attempts')
+
+    def state(db_path):
+        with closing(database.open_development_database(db_path, read_only=True)) as db:
+            assert [tuple(row) for row in db.execute('PRAGMA integrity_check')] == [('ok',)]
+            assert db.execute('PRAGMA foreign_key_check').fetchone() is None
+            schema = set(tuple(row) for row in db.execute(
+                'SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL'
+            ))
+            owner = [tuple(row) for row in db.execute('SELECT token, kind FROM synthetic_storage_owner')]
+            rows = {table: [tuple(row) for row in db.execute(f'SELECT * FROM {table} ORDER BY rowid')]
+                    for table in tables}
+            return schema, owner, rows
+
+    assert not journal.exists()
+    original_marker = marker.read_bytes()
+    original_stat = path.stat()
+    original_schema, original_owner, original_rows = state(path)
+    assert counts(storage) == (1, 1, 1, 1)
+    assert all(len(rows) == 1 for rows in original_rows.values())
+    binding, token, kind = original_marker.decode('ascii').split()
+    assert binding == f'{original_stat.st_dev}:{original_stat.st_ino}'
+    assert kind == 'live' and original_owner == [(token, 'live')]
+
+    journal.write_bytes(bytes(journal_size))
+    journal.chmod(0o600)
+    assert S_IMODE(journal.stat().st_mode) == 0o600
+    unresolved = contents(storage)
+    with pytest.raises(ValueError, match='Unexpected rollback journal for this operation'):
+        copy_storage(storage, destination, restore=False)
+    assert not destination.exists()
+    assert contents(storage) == unresolved
+
+    # No fixture cleanup/reseal or direct journal deletion: let the normal
+    # durable launcher verify the exact live DB as a SQLite recovery input.
+    with _durable_database(storage, create=False) as (recovered_path, recovered_kind):
+        assert recovered_path == path and recovered_kind == 'live'
+        assert os.path.samestat(original_stat, path.stat())
+        assert state(path) == (original_schema, original_owner, original_rows)
+        assert marker.read_bytes() == original_marker
+    # SQLite's read of this nonhot residue must not silently turn an
+    # unresolved journal into a backup-ready source.
+    assert journal.read_bytes() == bytes(journal_size)
+    assert contents(storage) == unresolved
+    with pytest.raises(ValueError, match='Unexpected rollback journal for this operation'):
+        copy_storage(storage, destination, restore=False)
+    assert not destination.exists()
+    assert contents(storage) == unresolved
+
+    # Prove clearing through a legitimate application transaction, not by
+    # deleting a journal or tweaking SQLite/schema in the test.
+    with demo(storage) as (client, headers):
+        receipt = client.post(root + '/booking', headers=headers, json=payload)
+        assert receipt.status_code == 201, receipt.text
+        assert receipt.json()['start_datetime'] == payload['start_datetime']
+    assert not journal.exists()
+    assert marker.read_bytes() == original_marker
+    assert os.path.samestat(original_stat, path.stat())
+    assert counts(storage) == (2, 2, 2, 2)
+    final_schema, final_owner, final_rows = state(path)
+    assert final_schema == original_schema and final_owner == original_owner
+    for table, rows in final_rows.items():
+        assert len(rows) == 2
+        original, = original_rows[table]
+        assert rows.count(original) == 1, table
+
+    # A valid offline backup can now be performed; independently verify
+    # its binding, classification, digest and complete transaction rows.
+    before_copy = contents(storage)
+    copy_storage(storage, destination, restore=False)
+    assert contents(storage) == before_copy
+    assert {item.name for item in destination.iterdir()} == {DATABASE_NAME, MARKER_NAME}
+    copy = destination / DATABASE_NAME
+    copied_stat = copy.stat()
+    copied_binding, copied_token, copied_kind, digest = (destination / MARKER_NAME).read_text().split()
+    assert copied_binding == f'{copied_stat.st_dev}:{copied_stat.st_ino}'
+    assert copied_token == token and copied_kind == 'snapshot'
+    assert sha256(copy.read_bytes()).hexdigest() == digest
+    assert state(copy) == (final_schema, [(token, 'snapshot')], final_rows)
+
+
 def test_refuses_raw_copies_and_modified_snapshot(tmp_path):
     from shutil import copy2
     source = tmp_path.resolve() / 'source'
